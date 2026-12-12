@@ -73,7 +73,7 @@ To claim a real transaction's fee, add the output printed by
 
 `deploy/` sets up one Ubuntu server with a pruned bitcoind, `qualmd` as a
 service and the site behind Caddy with HTTPS; see `deploy/README.md`. To
-write a mainnet genesis anchored to bitcoind's newest final block:
+write a mainnet genesis anchored to the Bitcoin block with six confirmations:
 `qualmd -init-genesis genesis.json -key validator.key -bitcoind-user …`.
 
 ## Layout

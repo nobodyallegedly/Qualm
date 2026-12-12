@@ -76,7 +76,8 @@ On launch day, when `qualm-status` says Bitcoin is in sync:
 qualm-launch
 ```
 
-That anchors Qualm to the newest Bitcoin block, starts the node and puts the
+That anchors Qualm to a Bitcoin block from about an hour ago (six
+confirmations, so it cannot be undone), starts the node and puts the
 site up. Only fees paid in Bitcoin blocks after that anchor can ever be
 claimed. Run it once.
 

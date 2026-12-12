@@ -33,7 +33,7 @@ func TestInitGenesis(t *testing.T) {
 		t.Fatal(err)
 	}
 	tip, _ := mock.TipHeight(ctx)
-	if want := tip - p.ClaimDepth + 1; p.BTCStartHeight != want {
+	if want := tip - anchorConfirmations + 1; p.BTCStartHeight != want {
 		t.Fatalf("anchor height %d, want %d", p.BTCStartHeight, want)
 	}
 	hdr, _ := mock.Header(ctx, p.BTCStartHeight)

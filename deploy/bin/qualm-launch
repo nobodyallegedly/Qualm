@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts Qualm: anchors genesis to Bitcoin's newest final block, starts the
+# Starts Qualm: anchors genesis to the Bitcoin block with six confirmations, starts the
 # node, and puts the site up. Run it once, on launch day.
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run this with sudo" >&2; exit 1; }

@@ -54,7 +54,7 @@ func main() {
 		founderK  = flag.String("dev-founder-key", "", "devnet only: founder key")
 		founderPP = flag.Uint("dev-founder-ppm", 0, "devnet only: founder share φ in millionths")
 		peersFlag = flag.String("peers", "", "comma-separated base URLs of other nodes, e.g. http://10.0.0.2:7368")
-		initGen   = flag.String("init-genesis", "", "write a mainnet genesis file anchored to bitcoind's newest final block, with -key as the bootstrap key, and exit")
+		initGen   = flag.String("init-genesis", "", "write a mainnet genesis file anchored to bitcoind's tip less 5 blocks, with -key as the bootstrap key, and exit")
 		anchorH   = flag.Int64("anchor-height", 0, "with -init-genesis: anchor to this Bitcoin height instead of the newest final block")
 	)
 	flag.Parse()
@@ -223,8 +223,13 @@ func run(log *slog.Logger, datadir, listen string, dev bool, interval time.Durat
 
 var peers []string
 
+// anchorConfirmations is how deep the default anchor is: six confirmations,
+// so a stale tip cannot strand genesis, and only about an hour of Bitcoin
+// fees before launch become claimable.
+const anchorConfirmations = 6
+
 // initGenesis writes mainnet's genesis: the default parameters, anchored to
-// the newest Bitcoin block already ClaimDepth deep (or to anchorHeight), with
+// the Bitcoin block with six confirmations (or to anchorHeight), with
 // the validator key as the bootstrap producer. It refuses to overwrite a
 // genesis file, since a chain has exactly one.
 func initGenesis(ctx context.Context, src btc.Source, out, keyFile string, anchorHeight int64, now time.Time) error {
@@ -247,12 +252,12 @@ func initGenesis(ctx context.Context, src btc.Source, out, keyFile string, ancho
 	if err != nil {
 		return fmt.Errorf("bitcoind: %w", err)
 	}
-	final := tip - params.ClaimDepth + 1
+	deepest := tip - anchorConfirmations + 1
 	if anchorHeight == 0 {
-		anchorHeight = final
+		anchorHeight = deepest
 	}
-	if anchorHeight > final || anchorHeight <= btc.ReferenceWindow {
-		return fmt.Errorf("anchor height %d is not a final block (tip %d, claim depth %d)", anchorHeight, tip, params.ClaimDepth)
+	if anchorHeight > deepest || anchorHeight <= btc.ReferenceWindow {
+		return fmt.Errorf("anchor height %d needs %d confirmations and %d blocks before it (tip %d)", anchorHeight, anchorConfirmations, btc.ReferenceWindow, tip)
 	}
 	hdr, err := src.Header(ctx, anchorHeight)
 	if err != nil {
