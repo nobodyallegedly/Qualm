@@ -225,3 +225,16 @@ func TestRule(t *testing.T) {
 		t.Fatalf("use = %d", u)
 	}
 }
+
+func TestRuleValidate(t *testing.T) {
+	if DefaultRule().Validate() != nil || Fixed(1000).Validate() != nil {
+		t.Fatal("valid rules rejected")
+	}
+	// A genesis file from before adaptive decay has no rule at all.
+	if (Rule{}).Validate() == nil {
+		t.Fatal("an empty rule must be rejected, not run as zero decay")
+	}
+	if (Rule{FloorPPM: 2000, CeilingPPM: 1000, TargetUsePPM: 1}).Validate() == nil {
+		t.Fatal("floor above ceiling accepted")
+	}
+}
