@@ -29,14 +29,12 @@ const MinRelayFee qlm.Amount = 100
 
 // Config configures a node.
 type Config struct {
-	DB *store.DB
-	// HistoryFile is the btc.History file, required if the genesis names one.
-	HistoryFile string
-	Params      chain.Params
-	BTC         btc.Source
-	Key         *qlm.PrivKey  // nil for a node that only follows
-	Interval    time.Duration // block interval; Params.BlockSeconds unless overridden for a devnet
-	Log         *slog.Logger
+	DB       *store.DB
+	Params   chain.Params
+	BTC      btc.Source
+	Key      *qlm.PrivKey  // nil for a node that only follows
+	Interval time.Duration // block interval; Params.BlockSeconds unless overridden for a devnet
+	Log      *slog.Logger
 	// Peers are other nodes' base URLs, for gossip and block sync.
 	Peers []string
 	// Consensus overrides the engine timing derived from Interval.
@@ -105,12 +103,15 @@ func New(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.Params.BTCHistory.IsZero() {
-		if ix.History, err = btc.LoadHistory(cfg.HistoryFile, cfg.Params.BTCHistory); err != nil {
-			return nil, fmt.Errorf("bitcoin history: %w", err)
+	if a := cfg.Params.BTCAnchor; a != (chainhash.Hash{}) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		hdr, err := cfg.BTC.Header(ctx, cfg.Params.BTCStartHeight)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("reading the bitcoin anchor block %d: %w", cfg.Params.BTCStartHeight, err)
 		}
-		if int64(len(ix.History.Median)) < start {
-			return nil, fmt.Errorf("bitcoin history covers %d blocks; the index starts at %d", len(ix.History.Median), start)
+		if got := hdr.BlockHash(); got != a {
+			return nil, fmt.Errorf("genesis is anchored to bitcoin block %s at height %d, but this bitcoind has %s there", a, cfg.Params.BTCStartHeight, got)
 		}
 	}
 	s, g := chain.Genesis(cfg.Params)
