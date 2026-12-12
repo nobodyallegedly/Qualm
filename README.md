@@ -94,6 +94,24 @@ To claim a real transaction's fee, add the output printed by
   sat/kvB, rounded down, weighted by vbytes) of the 2,016 preceding non-empty
   Bitcoin blocks. Each Bitcoin txid mints once. A key that is not a valid
   BIP-340 point uses up the claim and mints nothing.
+* **After-the-fact claims.** For a Bitcoin transaction with no `OP_RETURN`
+  claim, whoever can spend the output an input spent may claim that input's
+  share: floor(min(fee, cap) × input value / total input value). The claim
+  carries the transaction, every parent, and a coinbase proof for each block
+  involved (see `btc.InputClaim`), so the fee is proven without trusting
+  anyone. The owner signs `btc.ClaimMessage` (`GET /v1/claim-message`) with
+  BIP-322, in the simple (`smp`) or full (`ful`) variant. That covers P2WPKH,
+  P2TR, P2WSH, and P2PKH and P2SH through `ful`. The verifier runs btcd's
+  script interpreter and passes every vector in the BIP. Each input mints
+  once. The transaction must be in a Bitcoin block at or below the Qualm
+  block's Bitcoin height, so it is 100 deep. An `OP_RETURN` claim takes
+  precedence over all of them.
+* **Before Qualm's start.** A pruned node cannot compute median fee rates
+  for old blocks, so the genesis names the SHA-256 of a history file of every
+  earlier block's median fee rate and weight (`btc.History`). It is built
+  once from an unpruned node with `qualmd -build-history`. Anyone can
+  rebuild it and compare. Headers for old blocks come from the validator's
+  own bitcoind, which keeps every header even when pruned.
 * **Founder share φ.** `founder_ppm` and `founder_key` are genesis
   parameters printed in every header. The default is zero.
 * **Validation.** A validator rebuilds each block from its proposal (time,
@@ -119,10 +137,12 @@ All amounts are integer pangs (1 QLM = 100,000,000 pangs). CORS is open.
 | `POST /v1/txs` | Submit a signed transaction |
 | `GET /v1/addresses/{address}` | Balance now and in a year, stake, UTXOs |
 | `GET /v1/validators` | Stake and share per validator |
-| `GET /v1/claims/{bitcoin txid}` | `minted`, `queued` or `unknown` |
+| `GET /v1/claims/{bitcoin txid}` | `minted`, `queued`, `inputs` (after-the-fact claims, minted or pending) or `unknown` |
+| `POST /v1/claims` | Submit a signed after-the-fact claim (`btc.InputClaim`) |
+| `GET /v1/claim-message?txid=&input=&to=` | The exact text to sign with BIP-322 |
 | `GET /v1/bitcoin` | Final and processed Bitcoin heights, current reference rate |
 | `GET /v1/events` | Server-sent events, one per block |
-| `POST /dev/bitcoin/pay`, `POST /dev/bitcoin/mine` | Devnet only |
+| `POST /dev/bitcoin/pay`, `/mine`, `/fund`, `/spend`, `/prove` | Devnet only: pay fees, mine, fund a script, spend it, and assemble an unsigned claim |
 
 A transaction's id is the BIP-340 tagged hash `QLM/tx` of its canonical
 encoding without signatures (see `chain.Tx.ID`), and each input signs that id
@@ -132,10 +152,9 @@ inputs per block of delay, so wallets leave a margin and may set `expiry`.
 
 ## Not built yet
 
-* **After-the-fact claims** by BIP-322 signature, with fees split pro rata by
-  input value. These will be submitted with full proofs: the transaction,
-  every parent with its Merkle proof, and the coinbase proof that fixes the
-  tree depth (`btc.ProvenTx.Verify` is written and tested).
+* **A claim tool that gathers proofs** from a public Bitcoin data service,
+  such as a transaction's hex and Merkle proof, for any transaction. That is
+  next week's web wallet. On a devnet, `POST /dev/bitcoin/prove` does it.
 * **Light-client proofs of compelled claims.** In-transaction claims in a
   block carry the Bitcoin transaction and its Merkle and coinbase proofs, so
   a light client can check that the transaction exists and names the key. It
@@ -156,5 +175,5 @@ They cover the decay vectors, the fixed-rate case against floating point over de
 share, rebates and destroyed fees, wash trading losing at least half its fee,
 dust removal, stake taking over from the bootstrap key, forged signatures,
 double spends, tampered blocks (skipped claims, inflated settlement, missing
-or foreign votes), Merkle proofs and the 64-byte-transaction defence, median
+or foreign votes), Merkle proofs and the 64-byte-transaction defence, BIP-322 against the BIP's own vectors, after-the-fact claims (pro-rata shares, wrong signer, changed key, missing or repeated parents, depth, OP_RETURN precedence, each input once), the history file, median
 fee rates by vbytes, and an end-to-end devnet through the API with a restart.

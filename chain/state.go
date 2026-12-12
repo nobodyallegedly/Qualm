@@ -9,6 +9,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
+	"github.com/btcsuite/btcd/wire"
 
 	"github.com/nobodyallegedly/qualm/btc"
 	"github.com/nobodyallegedly/qualm/decay"
@@ -37,6 +38,11 @@ type Params struct {
 	FounderPPM uint32     `json:"founder_ppm"`
 	FounderKey qlm.PubKey `json:"founder_key"`
 
+	// BTCHistory is the SHA-256 of the file giving median fee rates and
+	// weights for Bitcoin blocks before the index starts (btc.History), so
+	// claims on older transactions can be capped. Zero means none.
+	BTCHistory qlm.Hash `json:"btc_history"`
+
 	// Decay is the adaptive decay rule. Its rate starts at the ceiling.
 	Decay decay.Rule `json:"decay"`
 
@@ -56,6 +62,8 @@ type Claims interface {
 	Final() int64
 	Get(height int64) (*btc.Scanned, bool)
 	ReferenceRate(height int64) int64
+	HeaderAt(height int64) (wire.BlockHeader, error)
+	WeightAt(height int64) (int64, bool)
 }
 
 // Totals are running sums since genesis.
@@ -88,7 +96,9 @@ type State struct {
 	UTXOs     map[OutPoint]*UTXO
 	Supply    qlm.Amount
 	Claimed   map[chainhash.Hash]ClaimRecord
-	Totals    Totals
+	// ClaimedInputs records after-the-fact claims, one per input.
+	ClaimedInputs map[btc.InputRef]ClaimRecord
+	Totals        Totals
 
 	// Decay: the weekly rate in force, its per-block λ in Q64 nats, the index
 	// D after this block, and the last measured use.
@@ -114,7 +124,8 @@ func Genesis(p Params) (*State, *Block) {
 	s := &State{
 		Params: p, Height: 0, Tip: b.Header.Hash(), Time: p.GenesisTime, BTCHeight: p.BTCStartHeight,
 		UTXOs: map[OutPoint]*UTXO{}, Claimed: map[chainhash.Hash]ClaimRecord{},
-		DecayPPM: p.Decay.CeilingPPM, Lambda: decay.Lambda(p.Decay.CeilingPPM),
+		ClaimedInputs: map[btc.InputRef]ClaimRecord{},
+		DecayPPM:      p.Decay.CeilingPPM, Lambda: decay.Lambda(p.Decay.CeilingPPM),
 		Destroyed: []qlm.Amount{0},
 	}
 	return s, b
@@ -130,6 +141,10 @@ func (s *State) Clone() *State {
 	c.Claimed = make(map[chainhash.Hash]ClaimRecord, len(s.Claimed))
 	for k, v := range s.Claimed {
 		c.Claimed[k] = v
+	}
+	c.ClaimedInputs = make(map[btc.InputRef]ClaimRecord, len(s.ClaimedInputs))
+	for k, v := range s.ClaimedInputs {
+		c.ClaimedInputs[k] = v
 	}
 	return &c
 }
@@ -201,6 +216,7 @@ type Proposal struct {
 	Producer  qlm.PubKey
 	BTCHeight int64
 	Txs       []Tx
+	Claims    []btc.InputClaim
 }
 
 // ErrTx wraps a reason a transaction is invalid in a block.
@@ -225,6 +241,12 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	}
 	if p.BTCHeight > s.BTCHeight && (claims == nil || p.BTCHeight > claims.Final()) {
 		return nil, nil, fmt.Errorf("bitcoin block %d is not final here yet", p.BTCHeight)
+	}
+	if len(p.Claims) > MaxClaimsPerBlock {
+		if strict {
+			return nil, nil, errors.New("too many claims")
+		}
+		p.Claims = p.Claims[:MaxClaimsPerBlock]
 	}
 	if len(p.Txs) > s.Params.MaxTxsPerBlock {
 		if strict {
@@ -320,6 +342,34 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		}
 	}
 
+	// 3b. After-the-fact claims on single inputs, proven by BIP-322.
+	for i := range p.Claims {
+		c := &p.Claims[i]
+		m, err := n.checkClaim(c, claims, p.BTCHeight)
+		if err != nil {
+			if strict {
+				return nil, nil, fmt.Errorf("claim %d: %w", i, err)
+			}
+			continue
+		}
+		id := InputMintID(m.Ref)
+		if m.Amount > 0 {
+			outs = append(outs, created{OutPoint{id, 0}, &UTXO{Output{m.Amount, m.Key, Plain}, h, d}})
+		}
+		if m.Founder > 0 {
+			outs = append(outs, created{OutPoint{id, 1}, &UTXO{Output{m.Founder, s.Params.FounderKey, Plain}, h, d}})
+		}
+		n.ClaimedInputs[m.Ref] = ClaimRecord{h, id}
+		n.Totals.BTCFees += int64(mulDiv(qlm.Amount(m.Fee), qlm.Amount(m.InputValue), qlm.Amount(m.TotalIn)))
+		if w, ok := claims.WeightAt(m.BTCHeight); ok && w*2 < btc.MaxBlockWeight {
+			n.Totals.MintedHalfEmpty += m.Amount
+		}
+		minted += m.Amount
+		founder += m.Founder
+		b.Claims = append(b.Claims, *c)
+		b.InputMints = append(b.InputMints, *m)
+	}
+
 	// 4. Settlement: rebates strictly below each fee, never above half of it,
 	//    and the remainder of the pot to the producer.
 	var rebates qlm.Amount
@@ -395,6 +445,52 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	return b, n, nil
 }
 
+// MaxClaimsPerBlock bounds the after-the-fact claims in one block.
+const MaxClaimsPerBlock = 200
+
+// checkClaim validates an after-the-fact claim against the state and
+// Bitcoin, and computes what it mints: the input's value-weighted share of
+// min(fee, cap).
+//
+// A claim's transaction must be in a Bitcoin block at or below btcHeight,
+// the height the block has processed Bitcoin through, so the depth rule
+// depends on the chain and not on how far a validator's own node has synced.
+func (s *State) checkClaim(c *btc.InputClaim, claims Claims, btcHeight int64) (*InputMint, error) {
+	if claims == nil {
+		return nil, errors.New("no view of Bitcoin")
+	}
+	if _, err := schnorr.ParsePubKey(c.Key[:]); err != nil {
+		return nil, errors.New("claim key is not a valid public key")
+	}
+	if c.Tx.Height > btcHeight {
+		return nil, fmt.Errorf("bitcoin block %d is not yet %d deep as of Bitcoin height %d", c.Tx.Height, s.Params.ClaimDepth, btcHeight)
+	}
+	v, err := c.Verify(claims)
+	if err != nil {
+		return nil, err
+	}
+	if _, dup := s.ClaimedInputs[v.Ref]; dup {
+		return nil, errors.New("input already claimed")
+	}
+	if _, dup := s.Claimed[v.Ref.Txid]; dup {
+		return nil, errors.New("transaction already claimed in full")
+	}
+	m := &InputMint{Ref: v.Ref, BTCHeight: v.Height, Fee: v.Fee, VSize: v.VSize,
+		InputValue: v.InputValue, TotalIn: v.TotalIn, Key: c.Key, Reference: claims.ReferenceRate(v.Height)}
+	m.Cap = qlm.Amount(btc.Cap(v.VSize, m.Reference))
+	m.Amount = mulDiv(min(qlm.Amount(v.Fee), m.Cap), qlm.Amount(v.InputValue), qlm.Amount(v.TotalIn))
+	if !s.Params.FounderKey.IsZero() {
+		m.Founder = mulDiv(m.Amount, qlm.Amount(s.Params.FounderPPM), 1_000_000)
+	}
+	return m, nil
+}
+
+// CheckClaim validates an after-the-fact claim for the next block and
+// returns what it would mint.
+func (s *State) CheckClaim(c *btc.InputClaim, claims Claims) (*InputMint, error) {
+	return s.checkClaim(c, claims, s.BTCHeight)
+}
+
 // checkTx validates a transaction against the state at height h and decay
 // index d (after this block's decay and earlier transactions) and returns its
 // fee.
@@ -456,7 +552,7 @@ func (s *State) Apply(b *Block, claims Claims) (*State, error) {
 	if b.Header.Producer != s.Proposer() {
 		return nil, errors.New("block produced out of turn")
 	}
-	want, n, err := s.Build(Proposal{b.Header.Time, b.Header.Producer, b.Header.BTCHeight, b.Txs}, claims, true)
+	want, n, err := s.Build(Proposal{b.Header.Time, b.Header.Producer, b.Header.BTCHeight, b.Txs, b.Claims}, claims, true)
 	if err != nil {
 		return nil, err
 	}

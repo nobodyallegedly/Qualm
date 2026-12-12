@@ -2,11 +2,17 @@ package api
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcutil"
+	"github.com/btcsuite/btcd/txscript"
 
 	"github.com/nobodyallegedly/qualm/btc"
 	"github.com/nobodyallegedly/qualm/chain"
@@ -127,6 +133,58 @@ func TestDevnetEndToEnd(t *testing.T) {
 	call("GET", "/v1/decay", nil, &dec)
 	if dec.Rate != 2300 || dec.Next != 10_080 {
 		t.Fatalf("decay: %+v", dec)
+	}
+
+	// An after-the-fact claim, end to end: fund a P2WPKH key on the mock
+	// chain, spend it, prove it, sign the claim message with BIP-322, submit.
+	bk, _ := btcec.NewPrivateKey()
+	wpkh, _ := txscript.NewScriptBuilder().AddOp(txscript.OP_0).AddData(btcutil.Hash160(bk.PubKey().SerializeCompressed())).Script()
+	var funded struct {
+		Txid string
+		Vout uint32
+	}
+	if c := call("POST", "/dev/bitcoin/fund", map[string]any{"script": hex.EncodeToString(wpkh), "value_sats": 80_000}, &funded); c != 200 {
+		t.Fatalf("fund: %d", c)
+	}
+	var spent struct{ Txid string }
+	call("POST", "/dev/bitcoin/spend", map[string]any{"inputs": []any{map[string]any{"txid": funded.Txid, "vout": funded.Vout}}, "fee_sats": 1200, "mine": 100}, &spent)
+	step(20)
+	var proved struct {
+		Claim   btc.InputClaim
+		Script  qlm.HexBytes
+		Message string
+	}
+	if c := call("POST", "/dev/bitcoin/prove", map[string]any{"txid": spent.Txid, "input": 0, "to": bob.PubKey().Address()}, &proved); c != 200 {
+		t.Fatalf("prove: %d", c)
+	}
+	var msg struct{ Message string }
+	call("GET", "/v1/claim-message?txid="+spent.Txid+"&input=0&to="+bob.PubKey().Address(), nil, &msg)
+	if msg.Message != proved.Message || !strings.HasPrefix(msg.Message, "Qualm claim\n") {
+		t.Fatalf("claim message: %q", msg.Message)
+	}
+	sig, err := btc.SignBIP322(bk, proved.Script, []byte(msg.Message))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proved.Claim.Signature = sig
+	var sub struct {
+		Status string
+		Mint   chain.InputMint
+	}
+	if c := call("POST", "/v1/claims", proved.Claim, &sub); c != 202 || sub.Mint.Amount != min(1200, sub.Mint.Cap) || sub.Mint.Amount == 0 {
+		t.Fatalf("submit claim: %d %+v", c, sub)
+	}
+	step(1)
+	var st struct {
+		Status string
+		Inputs []map[string]any
+	}
+	call("GET", "/v1/claims/"+spent.Txid, nil, &st)
+	if len(st.Inputs) != 1 || st.Inputs[0]["status"] != "minted" {
+		t.Fatalf("claim status: %+v", st)
+	}
+	if c := call("POST", "/v1/claims", proved.Claim, nil); c != 422 {
+		t.Fatalf("second claim on the same input: %d", c)
 	}
 
 	// Restart: the ledger replays to the same tip.

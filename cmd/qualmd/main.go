@@ -12,10 +12,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -46,9 +48,23 @@ func main() {
 		btcPass   = flag.String("bitcoind-pass", "", "bitcoind RPC password (or env QUALM_BITCOIND_PASS)")
 		founderK  = flag.String("dev-founder-key", "", "devnet only: founder key")
 		founderPP = flag.Uint("dev-founder-ppm", 0, "devnet only: founder share φ in millionths")
+		history   = flag.String("history", "", "bitcoin history file named by the genesis (default: <datadir>/btc-history.bin)")
+		buildHist = flag.String("build-history", "", "write a bitcoin history file for heights [0, -build-history-to) from an unpruned bitcoind, print its SHA-256, and exit")
+		histTo    = flag.Int64("build-history-to", 0, "end height (exclusive) for -build-history: the genesis BTCStartHeight minus 2,016")
 	)
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if *buildHist != "" {
+		if err := buildHistory(log, *buildHist, *histTo, *btcURL, *btcUser, *btcPass); err != nil {
+			log.Error("build history", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *history == "" {
+		*history = filepath.Join(*datadir, "btc-history.bin")
+	}
+	historyFile = *history
 	if err := run(log, *datadir, *listen, *dev, *interval, *genesis, *keyFile, *btcURL, *btcUser, *btcPass, *founderK, uint32(*founderPP)); err != nil {
 		log.Error("qualmd stopped", "err", err)
 		os.Exit(1)
@@ -144,7 +160,7 @@ func run(log *slog.Logger, datadir, listen string, dev bool, interval time.Durat
 		return err
 	}
 	defer db.Close()
-	n, err := node.New(node.Config{DB: db, Params: params, BTC: src, Key: key, Interval: interval, Log: log})
+	n, err := node.New(node.Config{DB: db, HistoryFile: historyFile, Params: params, BTC: src, Key: key, Interval: interval, Log: log})
 	if err != nil {
 		return err
 	}
@@ -185,6 +201,32 @@ func run(log *slog.Logger, datadir, listen string, dev bool, interval time.Durat
 		return nil
 	}
 	return err
+}
+
+var historyFile string
+
+func buildHistory(log *slog.Logger, out string, to int64, url, user, pass string) error {
+	if to <= 0 {
+		return errors.New("-build-history-to is required")
+	}
+	if pass == "" {
+		pass = os.Getenv("QUALM_BITCOIND_PASS")
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	src := &btc.RPCSource{URL: url, User: user, Pass: pass}
+	h := sha256.New()
+	err = btc.BuildHistory(context.Background(), src, to, io.MultiWriter(f, h), func(x int64) {
+		log.Info("history", "height", x, "of", to)
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%x\n", h.Sum(nil))
+	return f.Close()
 }
 
 func loadOrCreateKey(path string) (qlm.PrivKey, error) {
