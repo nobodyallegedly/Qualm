@@ -99,6 +99,9 @@ func (d Index) Sub(e Index) Index {
 	return Index{hi, lo}
 }
 
+// Less reports whether D < e.
+func (d Index) Less(e Index) bool { return d.Int < e.Int || (d.Int == e.Int && d.Frac < e.Frac) }
+
 // Big returns D as the integer D · 2⁶⁴.
 func (d Index) Big() *big.Int {
 	b := new(big.Int).SetUint64(d.Int)

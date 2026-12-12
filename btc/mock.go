@@ -28,6 +28,7 @@ type Mock struct {
 	// block, so the reference rate is not zero.
 	BackgroundRate int64
 	nonce          uint32
+	start          int64 // genesis timestamp
 }
 
 type mockTx struct {
@@ -45,7 +46,7 @@ var mockPayScript = []byte{0x00, 0x14, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
 // NewMock creates a chain with a genesis block and mines n more empty-ish
 // blocks of background traffic.
 func NewMock(n int, backgroundRate int64) *Mock {
-	m := &Mock{BackgroundRate: backgroundRate}
+	m := &Mock{BackgroundRate: backgroundRate, start: time.Now().Unix() - int64(n)*600}
 	m.mine(false)
 	for i := 0; i < n; i++ {
 		m.mine(true)
@@ -255,13 +256,22 @@ func (m *Mock) mine(background bool) {
 	if height > 0 {
 		prev = m.blocks[height-1].Hash()
 	}
+	// Ten minutes apart (or later, if the clock says so), the genesis placed
+	// so that a new mock's tip is now.
+	ts := time.Unix(m.start, 0)
+	if height > 0 {
+		ts = m.blocks[height-1].Header.Timestamp.Add(10 * time.Minute)
+		if now := time.Now().Truncate(time.Second); now.After(ts) {
+			ts = now
+		}
+	}
 	utxs := make([]*btcutil.Tx, len(b.Txs))
 	for i, tx := range b.Txs {
 		utxs[i] = btcutil.NewTx(tx)
 	}
 	root := blockchain.CalcMerkleRoot(utxs, false)
 	b.Header = wire.BlockHeader{Version: 0x20000000, PrevBlock: prev, MerkleRoot: root,
-		Timestamp: time.Unix(1_700_000_000+height*600, 0), Bits: 0x207fffff, Nonce: m.nonce}
+		Timestamp: ts, Bits: 0x207fffff, Nonce: m.nonce}
 	m.blocks = append(m.blocks, b)
 	for _, tx := range b.Txs {
 		h := tx.TxHash()

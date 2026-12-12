@@ -104,8 +104,12 @@ type Mint struct {
 	Claim     btc.Found  `json:"claim"`
 	Reference int64      `json:"reference_rate"` // sat/kvB
 	Cap       qlm.Amount `json:"cap"`
-	Amount    qlm.Amount `json:"amount"`
-	Founder   qlm.Amount `json:"founder"`
+	// Nominal is the fee claimed, capped; Amount is what arrived after decay
+	// from Origin, the Bitcoin block's median time past.
+	Nominal qlm.Amount `json:"nominal"`
+	Origin  int64      `json:"origin"`
+	Amount  qlm.Amount `json:"amount"`
+	Founder qlm.Amount `json:"founder"`
 }
 
 // ID is the mint's id: a tagged hash of the Bitcoin txid, so each Bitcoin
@@ -136,8 +140,12 @@ type InputMint struct {
 	Key        qlm.PubKey   `json:"key"`
 	Reference  int64        `json:"reference_rate"`
 	Cap        qlm.Amount   `json:"cap"`
-	Amount     qlm.Amount   `json:"amount"`
-	Founder    qlm.Amount   `json:"founder"`
+	// Nominal is this input's share of the capped fee; Amount is what
+	// arrived after decay from Origin, the Bitcoin block's median time past.
+	Nominal qlm.Amount `json:"nominal"`
+	Origin  int64      `json:"origin"`
+	Amount  qlm.Amount `json:"amount"`
+	Founder qlm.Amount `json:"founder"`
 }
 
 // InputMintID derives the id of an input's mint, so each input is claimed once.
@@ -191,11 +199,14 @@ type Header struct {
 	Rebates   qlm.Amount `json:"rebates"`   // paid from the pot to this block's transactions
 	Remainder qlm.Amount `json:"remainder"` // paid from the pot to the producer
 	Fees      qlm.Amount `json:"fees"`      // destroyed
-	Minted    qlm.Amount `json:"minted"`    // to claimants, against Bitcoin fees
-	Founder   qlm.Amount `json:"founder"`   // to the founder key
-	Supply    qlm.Amount `json:"supply"`    // QLM in existence after this block
-	Staked    qlm.Amount `json:"staked"`    // stake at the end of this block
-	Slashed   qlm.Amount `json:"slashed"`   // stake destroyed for equivocation
+	Minted    qlm.Amount `json:"minted"`    // to claimants, against Bitcoin fees, after decay from origin
+	// MintedNominal is the capped fees those mints claimed, before decay
+	// from origin; the difference from Minted was never created.
+	MintedNominal qlm.Amount `json:"minted_nominal"`
+	Founder       qlm.Amount `json:"founder"` // to the founder key
+	Supply        qlm.Amount `json:"supply"`  // QLM in existence after this block
+	Staked        qlm.Amount `json:"staked"`  // stake at the end of this block
+	Slashed       qlm.Amount `json:"slashed"` // stake destroyed for equivocation
 
 	FounderPPM uint32     `json:"founder_ppm"` // φ, in millionths, printed even when zero
 	FounderKey qlm.PubKey `json:"founder_key"`
@@ -221,7 +232,7 @@ func (h *Header) Hash() qlm.Hash {
 	w.Fixed(h.UTXORoot[:])
 	w.I64(h.BTCHeight)
 	w.Fixed(h.Producer[:])
-	for _, a := range []qlm.Amount{h.Pot, h.Rebates, h.Remainder, h.Fees, h.Minted, h.Founder, h.Supply, h.Staked, h.Slashed} {
+	for _, a := range []qlm.Amount{h.Pot, h.Rebates, h.Remainder, h.Fees, h.Minted, h.MintedNominal, h.Founder, h.Supply, h.Staked, h.Slashed} {
 		w.I64(int64(a))
 	}
 	w.U32(h.FounderPPM)
@@ -278,6 +289,8 @@ func (b *Block) BodyRoot() qlm.Hash {
 		w.Fixed(m.Claim.Key[:])
 		w.I64(m.Reference)
 		w.I64(int64(m.Cap))
+		w.I64(int64(m.Nominal))
+		w.I64(m.Origin)
 		w.I64(int64(m.Amount))
 		w.I64(int64(m.Founder))
 	}
@@ -296,6 +309,8 @@ func (b *Block) BodyRoot() qlm.Hash {
 		w.Fixed(m.Key[:])
 		w.I64(m.Reference)
 		w.I64(int64(m.Cap))
+		w.I64(int64(m.Nominal))
+		w.I64(m.Origin)
 		w.I64(int64(m.Amount))
 		w.I64(int64(m.Founder))
 	}
