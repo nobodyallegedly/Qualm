@@ -69,6 +69,13 @@ is ample. Claimants, wallets and light clients never need a Bitcoin node.
 To claim a real transaction's fee, add the output printed by
 `qlm opreturn <address>` to it.
 
+## Running qualm.money
+
+`deploy/` sets up one Ubuntu server with a pruned bitcoind, `qualmd` as a
+service and the site behind Caddy with HTTPS; see `deploy/README.md`. To
+write a mainnet genesis anchored to the Bitcoin block with six confirmations:
+`qualmd -init-genesis genesis.json -key validator.key -bitcoind-user …`.
+
 ## Layout
 
 | Package | What it does |

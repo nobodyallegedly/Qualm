@@ -1,0 +1,29 @@
+# qualm.money: the static site, and the node's public API under /v1/.
+# Caddy obtains and renews the HTTPS certificate by itself.
+qualm.money {
+	encode zstd gzip
+
+	handle /v1/* {
+		request_body {
+			max_size 2MB
+		}
+		reverse_proxy 127.0.0.1:7368
+	}
+
+	handle {
+		root * /var/www/qualm/current
+		try_files {path} {path}.html /index.html
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+}
+
+www.qualm.money {
+	redir https://qualm.money{uri} permanent
+}
