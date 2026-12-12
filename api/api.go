@@ -127,7 +127,9 @@ func (s *Server) supply(w http.ResponseWriter, _ *http.Request) {
 		"fees_destroyed": t.Fees,
 		"decayed":        t.Decayed,
 		"rebates":        t.Rebates,
-		"remainder":      t.Remainder,
+		"claims_paid":    t.ClaimsPaid,
+		"validators":     t.Validators,
+		"pot_destroyed":  t.Destroyed,
 		"staked":         staked,
 		// The share of minted QLM claimed from Bitcoin blocks less than half
 		// full, where the cap is weakest.

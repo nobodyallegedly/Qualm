@@ -76,11 +76,17 @@ func (h *harness) nextWith(producer qlm.PrivKey, txs []Tx, claims []btc.InputCla
 func (h *harness) checkInvariant() {
 	h.t.Helper()
 	s := h.s
-	if s.Supply != s.Totals.Minted+s.Totals.Founder-s.Totals.Fees-s.Totals.Slashed {
-		h.t.Fatalf("supply %d != minted %d + founder %d - fees %d", s.Supply, s.Totals.Minted, s.Totals.Founder, s.Totals.Fees)
+	if s.Supply != s.Totals.Minted+s.Totals.Founder-s.Totals.Fees-s.Totals.Slashed-s.Totals.Destroyed {
+		h.t.Fatalf("supply %d != minted %d + founder %d - fees %d - slashed %d - destroyed %d", s.Supply, s.Totals.Minted, s.Totals.Founder, s.Totals.Fees, s.Totals.Slashed, s.Totals.Destroyed)
 	}
-	if s.Totals.Decayed != s.Totals.Rebates+s.Totals.Remainder {
-		h.t.Fatal("pot not fully paid out")
+	if len(h.blocks) > 1 {
+		hd := h.blocks[len(h.blocks)-1].Header
+		if hd.Pot+hd.Minted != hd.ClaimsPaid+hd.Rebates+hd.Validators+hd.PotDestroyed+hd.Carry {
+			h.t.Fatalf("pot %d + minted %d not fully accounted for: %+v", hd.Pot, hd.Minted, hd)
+		}
+		if hd.ClaimsPaid > hd.Minted || hd.Rebates > hd.Fees/2 {
+			h.t.Fatalf("a queue was paid over its ceiling: %+v", hd)
+		}
 	}
 }
 
@@ -191,8 +197,10 @@ func TestTransferDecaysRebatesAndDestroysFee(t *testing.T) {
 	if hd.Rebates > hd.Fees/2 || hd.Rebates != min(hd.Fees/2, hd.Pot) {
 		t.Fatalf("rebate %d for fee %d and pot %d", hd.Rebates, hd.Fees, hd.Pot)
 	}
-	if hd.Remainder != hd.Pot-hd.Rebates {
-		t.Fatal("remainder")
+	// Nothing is staked, so the validators' queue is empty and the rest of
+	// the pot is destroyed.
+	if hd.Validators != 0 || hd.PotDestroyed != hd.Pot+hd.Minted-hd.ClaimsPaid-hd.Rebates {
+		t.Fatalf("validators %d, destroyed %d", hd.Validators, hd.PotDestroyed)
 	}
 	if _, got := h.outputsOf(bob.PubKey()); got != bal-400 {
 		t.Fatalf("bob has %d", got)
@@ -223,9 +231,10 @@ func TestWashTradingLosesAtLeastHalfTheFee(t *testing.T) {
 		b := h.next(h.boot, tx)
 		_, after := h.outputsOf(h.boot.PubKey())
 		// After the trade the producer holds (before decayed) − fee + rebate +
-		// remainder. Without it, (before decayed) + quiet remainder.
+		// any validator payment. Without it, (before decayed) + the quiet
+		// block's validator payment.
 		withTrade := after
-		withoutTrade := after + b.Header.Fees - b.Header.Rebates - b.Header.Remainder + quiet.Header.Remainder
+		withoutTrade := after + b.Header.Fees - b.Header.Rebates - b.Header.Validators + quiet.Header.Validators
 		if loss := withoutTrade - withTrade; loss < b.Header.Fees/2 {
 			t.Fatalf("round %d: wash trade lost only %d on a fee of %d", round, loss, b.Header.Fees)
 		}

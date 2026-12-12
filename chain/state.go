@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/big"
@@ -87,13 +88,18 @@ type Claims interface {
 
 // Totals are running sums since genesis.
 type Totals struct {
-	Minted    qlm.Amount `json:"minted"`
-	Founder   qlm.Amount `json:"founder"`
-	Fees      qlm.Amount `json:"fees_destroyed"`
-	Decayed   qlm.Amount `json:"decayed"`
-	Rebates   qlm.Amount `json:"rebates"`
-	Remainder qlm.Amount `json:"remainder"`
-	BTCFees   int64      `json:"btc_fees_claimed"` // sats of Bitcoin fee claimed, before the cap
+	Minted  qlm.Amount `json:"minted"`
+	Founder qlm.Amount `json:"founder"`
+	Fees    qlm.Amount `json:"fees_destroyed"`
+	Decayed qlm.Amount `json:"decayed"`
+	Rebates qlm.Amount `json:"rebates"`
+	// ClaimsPaid is what Bitcoin claimants received from the pot; Minted
+	// is what their claims put in. Validators is what validators received.
+	// Destroyed is pot value destroyed for want of anyone to pay.
+	ClaimsPaid qlm.Amount `json:"claims_paid"`
+	Validators qlm.Amount `json:"validators"`
+	Destroyed  qlm.Amount `json:"pot_destroyed"`
+	BTCFees    int64      `json:"btc_fees_claimed"` // sats of Bitcoin fee claimed, before the cap
 	// MintedHalfEmpty is the part of Minted claimed from Bitcoin blocks less
 	// than half full, where the cap is weakest.
 	MintedHalfEmpty qlm.Amount `json:"minted_half_empty"`
@@ -134,6 +140,10 @@ type State struct {
 	// window is four weeks, so these sum to exactly the window.
 	WeekDestroyed qlm.Amount
 	PastDestroyed [3]qlm.Amount
+	// Carry is pot value no output holds yet: rounding dust and forfeited
+	// validator payments, which go into the next block's pot. Supply is
+	// the sum of all outputs plus Carry.
+	Carry qlm.Amount
 }
 
 // Genesis returns the genesis block and the state after it. The genesis
@@ -271,14 +281,20 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	d := s.D.Add(s.Lambda)
 	memo := decay.Memo{}
 	var after qlm.Amount
+	stakeDecay := map[qlm.PubKey]qlm.Amount{} // v_k: what each validator's stake lost
 	for op, u := range n.UTXOs {
 		v := memo.Value(u.Value, u.D, d)
+		if u.Kind == Stake {
+			stakeDecay[u.Key] += memo.Value(u.Value, u.D, s.D) - v
+		}
 		if v == 0 {
 			delete(n.UTXOs, op)
 			continue
 		}
 		after += v
 	}
+	// The decay part of the pot, D: what outputs lost, dust removed, and
+	// what the last block carried. Supply = outputs + carry.
 	pot := s.Supply - after
 	if pot < 0 {
 		return nil, nil, errors.New("decay increased value")
@@ -302,6 +318,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		}
 		slashed += amt
 		after -= amt
+		delete(stakeDecay, e.A.Key) // a slashed validator is not paid
 		evidence = append(evidence, *e)
 		if len(evidence) == MaxEvidencePerBlock {
 			break
@@ -317,6 +334,15 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		u  *UTXO
 	}
 	var outs []created
+	// Claims wait for the queues: their outputs hold what the pot pays.
+	type claimOut struct {
+		op    OutPoint
+		key   qlm.PubKey
+		m     qlm.Amount
+		mints *[]Mint // nil: an input mint
+		i     int
+	}
+	var queued []claimOut
 	for i := range p.Txs {
 		tx := &p.Txs[i]
 		fee, err := n.checkTx(tx, h, d, memo)
@@ -359,9 +385,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 				m.Founder = mulDiv(m.Amount, qlm.Amount(s.Params.FounderPPM), 1_000_000)
 			}
 			id := m.ID()
-			if m.Amount > 0 {
-				outs = append(outs, created{OutPoint{id, 0}, &UTXO{Output{Value: m.Amount, Key: f.Key}, h, d}})
-			}
+			queued = append(queued, claimOut{OutPoint{id, 0}, f.Key, m.Amount, &b.Mints, len(b.Mints)})
 			if m.Founder > 0 {
 				outs = append(outs, created{OutPoint{id, 1}, &UTXO{Output{Value: m.Founder, Key: s.Params.FounderKey}, h, d}})
 			}
@@ -387,9 +411,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 			continue
 		}
 		id := InputMintID(m.Ref)
-		if m.Amount > 0 {
-			outs = append(outs, created{OutPoint{id, 0}, &UTXO{Output{Value: m.Amount, Key: m.Key}, h, d}})
-		}
+		queued = append(queued, claimOut{OutPoint{id, 0}, m.Key, m.Amount, nil, len(b.InputMints)})
 		if m.Founder > 0 {
 			outs = append(outs, created{OutPoint{id, 1}, &UTXO{Output{Value: m.Founder, Key: s.Params.FounderKey}, h, d}})
 		}
@@ -404,11 +426,34 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		b.InputMints = append(b.InputMints, *m)
 	}
 
-	// 4. Settlement: rebates strictly below each fee, never above half of it,
-	//    and the remainder of the pot to the producer.
-	var rebates qlm.Amount
+	// 4. One tap, three queues. The pot P is the decay D plus the pangs M
+	//    claimed against Bitcoin fees. Each queue is paid in proportion to
+	//    what it put in (W = M + F + V), up to its ceiling: claimants one
+	//    pang per pang claimed, spenders half their fee, validators no limit.
+	P := pot + minted
+	var V qlm.Amount
+	for _, v := range stakeDecay {
+		V += v
+	}
+	W := minted + feeTotal + V
+	var claimsPaid, rebates, validators, destroyed qlm.Amount
+	if W == 0 {
+		destroyed = P
+	}
+	for _, c := range queued {
+		paid := mulDiv(c.m, min(W, P), W)
+		claimsPaid += paid
+		if c.mints != nil {
+			(*c.mints)[c.i].Paid = paid
+		} else {
+			b.InputMints[c.i].Paid = paid
+		}
+		if paid > 0 {
+			outs = append(outs, created{c.op, &UTXO{Output{Value: paid, Key: c.key}, h, d}})
+		}
+	}
 	for i, f := range fees {
-		r := min(f/2, mulDiv(pot, f, feeTotal))
+		r := mulDiv(f, min(W, 2*P), 2*W)
 		rebates += r
 		b.TxFees = append(b.TxFees, f)
 		b.TxRebates = append(b.TxRebates, r)
@@ -416,9 +461,37 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 			b.Settlement = append(b.Settlement, Output{Value: r, Key: b.Txs[i].RebateTo})
 		}
 	}
-	remainder := pot - rebates
-	if remainder > 0 {
-		b.Settlement = append(b.Settlement, Output{Value: remainder, Key: p.Producer})
+	G := P - claimsPaid - rebates
+	if W > 0 && V == 0 {
+		destroyed = G // nobody staked: the validators' queue has no one in it
+	}
+	if V > 0 {
+		// A proposer that missed its round forfeits; its payment carries.
+		missed := map[qlm.PubKey]bool{}
+		for r := int32(0); r < p.Round; r++ {
+			if k := s.ProposerAt(r); k != p.Producer {
+				missed[k] = true
+			}
+		}
+		keys := make([]qlm.PubKey, 0, len(stakeDecay))
+		for k, v := range stakeDecay {
+			if v > 0 {
+				keys = append(keys, k)
+			}
+		}
+		sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
+		for _, k := range keys {
+			pay := mulDiv(G, stakeDecay[k], V)
+			if missed[k] || pay == 0 {
+				continue
+			}
+			validators += pay
+			b.Settlement = append(b.Settlement, Output{Value: pay, Key: k})
+		}
+	}
+	carry := P - claimsPaid - rebates - validators - destroyed
+	if carry < 0 {
+		return nil, nil, errors.New("queues paid more than the pot")
 	}
 	sid := SettlementID(h)
 	for j, o := range b.Settlement {
@@ -429,7 +502,8 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	}
 
 	// 5. The ledger.
-	n.Supply = s.Supply - feeTotal - slashed + minted + founder
+	n.Supply = s.Supply - feeTotal - slashed + minted + founder - destroyed
+	n.Carry = carry
 	n.Totals.Slashed += slashed
 	n.Height, n.Time, n.BTCHeight = h, p.Time, p.BTCHeight
 	n.Totals.Minted += minted
@@ -437,7 +511,9 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	n.Totals.Fees += feeTotal
 	n.Totals.Decayed += pot
 	n.Totals.Rebates += rebates
-	n.Totals.Remainder += remainder
+	n.Totals.ClaimsPaid += claimsPaid
+	n.Totals.Validators += validators
+	n.Totals.Destroyed += destroyed
 	// 6. The decay rate: once a week, measure use over the last four weeks
 	//    and move the rate toward its target, from the next block on.
 	n.D = d
@@ -462,13 +538,14 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 			staked += v
 		}
 	}
-	if check != n.Supply {
+	if check+n.Carry != n.Supply {
 		return nil, nil, fmt.Errorf("ledger does not balance: outputs %d, supply %d", check, n.Supply)
 	}
 	b.Header = Header{
 		ChainID: s.Params.ChainID, Height: h, Prev: s.Tip, Time: p.Time,
 		BTCHeight: p.BTCHeight, Producer: p.Producer,
-		Pot: pot, Rebates: rebates, Remainder: remainder, Fees: feeTotal,
+		Pot: pot, Rebates: rebates, ClaimsPaid: claimsPaid, Validators: validators, StakeDecay: V,
+		PotDestroyed: destroyed, Carry: carry, Fees: feeTotal,
 		Minted: minted, Founder: founder, Supply: n.Supply, Staked: staked, Slashed: slashed, Round: p.Round,
 		FounderPPM: s.Params.FounderPPM, FounderKey: s.Params.FounderKey,
 		DecayPPM: s.DecayPPM, D: d, Use: use, NextDecayPPM: n.DecayPPM,

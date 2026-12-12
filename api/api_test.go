@@ -116,10 +116,11 @@ func TestDevnetEndToEnd(t *testing.T) {
 		InExistence    qlm.Amount `json:"in_existence"`
 		Minted         qlm.Amount `json:"minted"`
 		FeesDestroyed  qlm.Amount `json:"fees_destroyed"`
+		PotDestroyed   qlm.Amount `json:"pot_destroyed"`
 		HalfEmptyShare float64    `json:"minted_half_empty_share"`
 	}
 	call("GET", "/v1/supply", nil, &supply)
-	if supply.InExistence != supply.Minted-supply.FeesDestroyed {
+	if supply.InExistence != supply.Minted-supply.FeesDestroyed-supply.PotDestroyed {
 		t.Fatalf("supply: %+v", supply)
 	}
 	// Every mock Bitcoin block is nearly empty.
