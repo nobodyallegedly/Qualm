@@ -30,6 +30,7 @@ type Envelope struct {
 	Consensus *consensus.Message `json:"consensus,omitempty"`
 	Tx        *chain.Tx          `json:"tx,omitempty"`
 	Claim     *btc.InputClaim    `json:"claim,omitempty"`
+	Join      *chain.Join        `json:"join,omitempty"`
 }
 
 // Handler receives envelopes from peers. It returns true if the envelope was

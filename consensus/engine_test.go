@@ -58,7 +58,13 @@ func (n *testNode) Propose(round int32, now time.Time, ev []chain.Evidence, incl
 		txs = nil
 	}
 	target := max(s.BTCHeight, min(n.ix.Final(), s.BTCHeight+s.Params.MaxBTCBlocksPerBlock))
-	b, _, err := s.Build(chain.Proposal{Time: max(now.Unix(), s.Time+1), Producer: n.key.PubKey(), BTCHeight: target,
+	var last []chain.Vote
+	n.mu.Lock()
+	if len(n.blocks) > 0 {
+		last = n.blocks[len(n.blocks)-1].Votes
+	}
+	n.mu.Unlock()
+	b, _, err := s.Build(chain.Proposal{Time: max(now.Unix(), s.Time+1), Producer: n.key.PubKey(), BTCHeight: target, LastCommit: last,
 		Txs: dedupe(txs), Evidence: ev, Round: round}, n.ix, false)
 	return b, err
 }
@@ -169,11 +175,12 @@ func setup(t *testing.T, k int) (*chain.State, *btc.Mock, []qlm.PrivKey, chain.P
 	s, _ := chain.Genesis(p)
 	db, _ := store.Open("")
 	ix, _ := btc.NewIndex(m, db, 0, p.ClaimDepth)
+	var joins []chain.Join
 	next := func(txs ...chain.Tx) {
 		t.Helper()
 		_ = ix.Sync(context.Background())
 		target := max(s.BTCHeight, min(ix.Final(), s.BTCHeight+p.MaxBTCBlocksPerBlock))
-		b, _, err := s.Build(chain.Proposal{Time: s.Time + 60, Producer: s.Proposer(), BTCHeight: target, Txs: txs}, ix, false)
+		b, _, err := s.Build(chain.Proposal{Time: s.Time + 60, Producer: s.Proposer(), BTCHeight: target, Txs: txs, Joins: joins}, ix, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,6 +220,12 @@ func setup(t *testing.T, k int) (*chain.State, *btc.Mock, []qlm.PrivKey, chain.P
 		stakes = append(stakes, tx)
 	}
 	next(stakes...)
+	for _, key := range keys {
+		var j chain.Join
+		j.Sign(p.ChainID, key, s.Height+1)
+		joins = append(joins, j)
+	}
+	next()
 	if len(s.Validators()) != k {
 		t.Fatalf("%d validators staked", len(s.Validators()))
 	}

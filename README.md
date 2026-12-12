@@ -41,7 +41,8 @@ bitcoind-compatible endpoint the devnet serves at `/dev/bitcoind`:
 QUALM_NODE=http://127.0.0.1:7369 ./qlm stake -key v2.key -amount <its balance>
 ```
 
-Once the stake is in a block, the bootstrap key stops counting and the
+Once the stake is in a block, the second node joins by itself; from the
+next block the bootstrap key stops counting and the
 staker produces; the first node follows. Add more the same way.
 
 ## Against Bitcoin
@@ -164,8 +165,17 @@ write a mainnet genesis anchored to the Bitcoin block with six confirmations:
   producer, Bitcoin height, transactions) and requires an identical header
   and body, then requires votes from more than two thirds of stake.
 * **Proposers.** Stake-weighted, seeded by the parent hash, the height and
-  the round. While nothing is staked, the genesis `bootstrap` key produces.
+  the round. While no stake is live, the genesis `bootstrap` key produces.
   Stake is an output of kind `stake`, and it decays like any other.
+* **Live stake only.** Stake counts toward votes, proposing and the
+  validators' queue only once its key has joined: a `join` signed by the
+  key, carried in a block, which a running node sends by itself. Each block
+  carries the parent's precommits (`last_commit`); a validator absent from
+  them for `absent_blocks` (1,440, a day) stops counting, keeps its stake,
+  and its node joins again when it returns. So staking from a wallet with no
+  node behind it cannot halt the chain. A live validator with more than a
+  third of stake that then goes offline still can: that is the price of
+  Tendermint's finality.
 * **Consensus.** Tendermint: each height runs rounds of propose, prevote and
   precommit; a block commits with precommits from more than two thirds of
   stake, and those precommits travel in the block. A validator that prevotes

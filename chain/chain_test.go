@@ -17,6 +17,16 @@ type harness struct {
 	s      *State
 	boot   qlm.PrivKey
 	blocks []*Block
+	joins  []Join // included in the next block
+}
+
+// join has the keys announce themselves; they count from the block after next.
+func (h *harness) join(keys ...qlm.PrivKey) {
+	for _, k := range keys {
+		var j Join
+		j.Sign(h.s.Params.ChainID, k, h.s.Height+1)
+		h.joins = append(h.joins, j)
+	}
 }
 
 // newHarness runs the original tests on a fixed 0.1%-a-week rule: the
@@ -58,7 +68,13 @@ func (h *harness) nextWith(producer qlm.PrivKey, txs []Tx, claims []btc.InputCla
 		h.t.Fatal(err)
 	}
 	target := max(h.s.BTCHeight, min(h.ix.Final(), h.s.BTCHeight+h.s.Params.MaxBTCBlocksPerBlock))
-	b, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: producer.PubKey(), BTCHeight: target, Txs: txs, Claims: claims}, h.ix, false)
+	var last []Vote
+	if len(h.blocks) > 1 {
+		last = h.blocks[len(h.blocks)-1].Votes
+	}
+	b, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: producer.PubKey(), BTCHeight: target, Txs: txs, Claims: claims,
+		LastCommit: last, Joins: h.joins}, h.ix, false)
+	h.joins = nil
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -313,8 +329,18 @@ func TestStakeTakesOverFromBootstrap(t *testing.T) {
 		Outputs: []Output{{Value: bal - 100, Key: val.PubKey(), Kind: Stake}}}
 	tx.Sign(val, h.owner)
 	h.next(h.boot, tx)
+	// Stake alone does not count: a wallet with no node behind it must not
+	// take the chain's votes. The bootstrap key carries on.
+	if p := h.s.Proposer(); p != h.boot.PubKey() || len(h.s.Validators()) != 0 {
+		t.Fatal("stake counted before its key joined")
+	}
+	for i := 0; i < 3; i++ {
+		h.next(h.boot)
+	}
+	h.join(val)
+	h.next(h.boot)
 	if p := h.s.Proposer(); p != val.PubKey() {
-		t.Fatal("the only staker should propose")
+		t.Fatal("the only joined staker should propose")
 	}
 	// The bootstrap key can no longer produce.
 	b, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: h.boot.PubKey(), BTCHeight: h.s.BTCHeight, Txs: nil, Claims: nil}, h.ix, true)

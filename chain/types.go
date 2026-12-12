@@ -258,6 +258,10 @@ type Block struct {
 	TxRebates []qlm.Amount `json:"tx_rebates"`
 	// Evidence of equivocation, each of which slashes its signer's stake.
 	Evidence []Evidence `json:"evidence"`
+	// LastCommit is precommits for the parent block; Joins are stakers
+	// becoming active validators.
+	LastCommit []Vote `json:"last_commit"`
+	Joins      []Join `json:"joins"`
 	// Votes are the precommits, all from CommitRound, that finalised the
 	// block. They are not part of its hash.
 	CommitRound int32  `json:"commit_round"`
@@ -316,6 +320,18 @@ func (b *Block) BodyRoot() qlm.Hash {
 			w.Fixed(v.Key[:])
 			w.Fixed(v.Sig[:])
 		}
+	}
+	w.U32(uint32(len(b.LastCommit)))
+	for _, v := range b.LastCommit {
+		w.Fixed(v.Key[:])
+		w.U32(uint32(v.Round))
+		w.Fixed(v.Sig[:])
+	}
+	w.U32(uint32(len(b.Joins)))
+	for _, j := range b.Joins {
+		w.Fixed(j.Key[:])
+		w.I64(j.Height)
+		w.Fixed(j.Sig[:])
 	}
 	w.U32(uint32(len(b.Settlement)))
 	for _, o := range b.Settlement {

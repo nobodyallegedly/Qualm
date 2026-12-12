@@ -20,6 +20,22 @@ func (h *harness) stakeFor(key qlm.PrivKey, fee int64) {
 	if b := h.next(h.boot, tx); len(b.Txs) != 1 {
 		h.t.Fatal("stake transaction not included")
 	}
+	h.join(key)
+	if b := h.next(h.boot); len(b.Joins) != 1 {
+		h.t.Fatal("join not included")
+	}
+}
+
+// producerKey finds the private key for the next proposer among keys.
+func producerKey(h *harness, keys ...qlm.PrivKey) qlm.PrivKey {
+	p := h.s.Proposer()
+	for _, k := range append(keys, h.boot) {
+		if k.PubKey() == p {
+			return k
+		}
+	}
+	h.t.Fatal("no key for the proposer")
+	return qlm.PrivKey{}
 }
 
 func (h *harness) stakeOps(k qlm.PubKey, kind OutKind) []OutPoint {

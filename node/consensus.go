@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,7 +48,13 @@ func (b backend) Propose(round int32, now time.Time, evidence []chain.Evidence, 
 	n.mu.RLock()
 	s := n.state
 	txs, claims := n.queuedLocked()
+	last := n.lastVotes
+	joins := make([]chain.Join, 0, len(n.joins))
+	for _, j := range n.joins {
+		joins = append(joins, j)
+	}
 	n.mu.RUnlock()
+	sort.Slice(joins, func(i, j int) bool { return bytes.Compare(joins[i].Key[:], joins[j].Key[:]) < 0 })
 	// Listed transactions first, so that a full block still honours them.
 	seen := map[qlm.Hash]bool{}
 	var all []chain.Tx
@@ -59,7 +66,7 @@ func (b backend) Propose(round int32, now time.Time, evidence []chain.Evidence, 
 	}
 	target := max(s.BTCHeight, min(n.ix.Final(), s.BTCHeight+s.Params.MaxBTCBlocksPerBlock))
 	blk, _, err := s.Build(chain.Proposal{Time: max(now.Unix(), s.Time+1), Producer: n.cfg.Key.PubKey(), BTCHeight: target,
-		Txs: all, Claims: claims, Evidence: evidence, Round: round}, n.ix, false)
+		Txs: all, Claims: claims, Evidence: evidence, Round: round, LastCommit: last, Joins: joins}, n.ix, false)
 	return blk, err
 }
 
@@ -138,6 +145,8 @@ func (n *Node) receive(e p2p.Envelope) bool {
 	case e.Tx != nil:
 		_, _, added, err := n.submit(*e.Tx)
 		return err == nil && added
+	case e.Join != nil:
+		return n.addJoin(*e.Join)
 	case e.Claim != nil:
 		_, added, err := n.submitClaim(*e.Claim)
 		return err == nil && added
@@ -224,4 +233,31 @@ func (n *Node) getJSON(ctx context.Context, url string, v any) error {
 		return fmt.Errorf("%s: HTTP %d", url, resp.StatusCode)
 	}
 	return json.NewDecoder(http.MaxBytesReader(nil, resp.Body, p2p.MaxMessageBytes)).Decode(v)
+}
+
+// addJoin pools a staker's join for proposers to include, and reports
+// whether it was new and plausible, to relay.
+func (n *Node) addJoin(j chain.Join) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	s := n.state
+	if old, ok := n.joins[j.Key]; (ok && old.Height >= j.Height) || !s.NeedsJoin(j.Key) ||
+		j.Height < s.Height+1-chain.JoinWindow || j.Height > s.Height+2 ||
+		!qlm.Verify(j.Key, j.Digest(s.Params.ChainID), j.Sig) {
+		return false
+	}
+	n.joins[j.Key] = j
+	return true
+}
+
+// announceLocked has this node's validator key join, if its stake does not
+// count yet: a running node is the proof that the key is live.
+func (n *Node) announceLocked() {
+	if n.cfg.Key == nil || !n.state.NeedsJoin(n.cfg.Key.PubKey()) {
+		return
+	}
+	var j chain.Join
+	j.Sign(n.cfg.Params.ChainID, *n.cfg.Key, n.state.Height+1)
+	n.joins[j.Key] = j
+	n.net.Broadcast(p2p.Envelope{Join: &j})
 }
