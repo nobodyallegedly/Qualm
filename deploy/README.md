@@ -81,6 +81,25 @@ confirmations, so it cannot be undone), starts the node and puts the
 site up. Only fees paid in Bitcoin blocks after that anchor can ever be
 claimed. Run it once.
 
+### After launch: give the validator a stake (optional)
+
+Until someone stakes, the server's validator produces every block with the
+genesis key alone. It is sturdier for it to hold stake of its own, which
+takes one Bitcoin fee. On the server:
+
+```sh
+qlm opreturn $(qlm address -key /etc/qualm/validator.key)
+```
+
+Add the printed output to any Bitcoin transaction you send. About 17 hours
+after it confirms, the fee has been minted to the validator. Then:
+
+```sh
+qlm stake -key /etc/qualm/validator.key -amount <most of its balance>
+```
+
+The node registers its stake by itself.
+
 ## Later
 
 * **Updates:** `qualm-update` fetches the latest code and reinstalls it.
