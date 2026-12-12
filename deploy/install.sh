@@ -50,7 +50,7 @@ install -d -m 0755 /etc/bitcoin /var/www/qualm
 install -d -o root -g qualm -m 0750 /etc/qualm
 
 say "Bitcoin Core $BITCOIN_VERSION"
-if [ "$(/usr/local/bin/bitcoind -version 2>/dev/null | head -1 | grep -o 'v[0-9.]*' || true)" != "v$BITCOIN_VERSION" ]; then
+if ! /usr/local/bin/bitcoind -version 2>/dev/null | head -1 | grep -qF " v$BITCOIN_VERSION"; then
   tmp=$(mktemp -d)
   base="https://bitcoincore.org/bin/bitcoin-core-$BITCOIN_VERSION"
   tarball="bitcoin-$BITCOIN_VERSION-$BTC_ARCH.tar.gz"
