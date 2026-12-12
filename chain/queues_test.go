@@ -94,7 +94,7 @@ func TestIdleQualmPaysClaimsInFullAndValidatorsTheRest(t *testing.T) {
 // TestMissedProposerForfeits: a validator whose round passed without its
 // proposal gets nothing in the block; its share carries to the next pot.
 func TestMissedProposerForfeits(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarnessRule(t, 0, qlm.PubKey{}, decay.Fixed(500_000))
 	v1, v2 := qlm.NewPrivKey(), qlm.NewPrivKey()
 	h.claim(100_000, v1.PubKey())
 	h.claim(100_000, v2.PubKey())
@@ -111,6 +111,11 @@ func TestMissedProposerForfeits(t *testing.T) {
 	}
 	if b := h.next(h.boot, stakes...); len(b.Txs) != 2 {
 		t.Fatal("stakes not included")
+	}
+	h.join(v1, v2)
+	h.next(h.boot)
+	if len(h.s.Validators()) != 2 {
+		t.Fatal("validators did not join")
 	}
 	first := h.s.ProposerAt(0)
 	r := int32(1)

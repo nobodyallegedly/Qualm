@@ -197,6 +197,48 @@ func TestNetworkOfValidators(t *testing.T) {
 		t.Fatalf("block %d: producer %s with %d votes", staked+3, b.Header.Producer.Address(), len(b.Votes))
 	}
 
+	// A stranger stakes more than a third of all stake from a wallet with no
+	// node behind it. Its stake never joins, so it takes no votes and the
+	// chain carries on.
+	stranger := qlm.NewPrivKey()
+	sk := stranger.PubKey()
+	for i := 0; i < 3; i++ {
+		if _, err := mock.Pay(150_000, &sk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mock.Mine(4)
+	waitFor("the stranger's claims", 30*time.Second, func() bool { b, _ := balance(nodes[1], sk); return b > 0 })
+	{
+		n := nodes[1]
+		bal, ops := balance(n, sk)
+		tx := chain.Tx{RebateTo: sk, Expiry: n.State().Height + 1000}
+		for _, op := range ops {
+			tx.Inputs = append(tx.Inputs, chain.Input{Prev: op})
+		}
+		tx.Outputs = []chain.Output{{Value: bal - 500, Key: sk, Kind: chain.Stake}}
+		tx.Sign(stranger, func(chain.OutPoint) (qlm.PubKey, bool) { return sk, true })
+		if _, _, err := n.Submit(tx); err != nil {
+			t.Fatalf("stranger's stake: %v", err)
+		}
+	}
+	waitFor("the stranger's stake", 30*time.Second, func() bool { return nodes[0].State().NeedsJoin(sk) })
+	var total qlm.Amount
+	for _, v := range nodes[0].State().Validators() {
+		total += v.Stake
+	}
+	var strangerStake qlm.Amount
+	for _, u := range nodes[0].State().UTXOs {
+		if u.Key == sk && u.Kind == chain.Stake {
+			strangerStake += nodes[0].State().Value(u)
+		}
+	}
+	if strangerStake*2 < total {
+		t.Fatalf("setup: stranger staked %d against %d", strangerStake, total)
+	}
+	h0 := minHeight(nodes)
+	waitFor("blocks after the stranger staked", 30*time.Second, func() bool { return minHeight(nodes) >= h0+5 })
+
 	// Stop one validator: three of four is still more than two thirds.
 	cancels[4]()
 	swaps[4].set(nil)

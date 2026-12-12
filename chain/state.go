@@ -49,13 +49,16 @@ type Params struct {
 	// Bootstrap produces blocks while no QLM is staked: at genesis, there is
 	// nothing to stake.
 	Bootstrap qlm.PubKey `json:"bootstrap"`
+	// AbsentBlocks is how long a validator may go without a precommit in a
+	// block's last commit before its stake stops counting. 0: never.
+	AbsentBlocks int64 `json:"absent_blocks"`
 }
 
 // DefaultParams are mainnet's parameters, less the keys and start height.
 func DefaultParams() Params {
 	return Params{ChainID: "qualm", BlockSeconds: 60, ClaimDepth: 100, MaxBTCBlocksPerBlock: 6, MaxTxsPerBlock: 5000,
-		UnbondingBlocks: 2 * decay.BlocksPerWeek,
-		Decay:           decay.DefaultRule()}
+		UnbondingBlocks: 2 * decay.BlocksPerWeek, AbsentBlocks: 1440,
+		Decay: decay.DefaultRule()}
 }
 
 // CheckAnchor checks that the validator's Bitcoin has the anchor block
@@ -127,7 +130,10 @@ type State struct {
 	ClaimedInputs map[btc.InputRef]ClaimRecord
 	// Punished records equivocations already slashed.
 	Punished map[evidenceKey]int64
-	Totals   Totals
+	// Active maps each live validator key to the last height it was seen
+	// live (joined, or precommitted in a block's last commit).
+	Active map[qlm.PubKey]int64
+	Totals Totals
 
 	// Decay: the weekly rate in force, its per-block λ in Q64 nats, the index
 	// D after this block, and the last measured use.
@@ -160,6 +166,7 @@ func Genesis(p Params) (*State, *Block) {
 		Params: p, Height: 0, Tip: b.Header.Hash(), Time: p.GenesisTime, BTCHeight: p.BTCStartHeight,
 		UTXOs: map[OutPoint]*UTXO{}, Claimed: map[chainhash.Hash]ClaimRecord{},
 		ClaimedInputs: map[btc.InputRef]ClaimRecord{}, Punished: map[evidenceKey]int64{},
+		Active:   map[qlm.PubKey]int64{},
 		DecayPPM: p.Decay.CeilingPPM, Lambda: decay.Lambda(p.Decay.CeilingPPM),
 	}
 	return s, b
@@ -175,6 +182,10 @@ func (s *State) Clone() *State {
 	c.Claimed = make(map[chainhash.Hash]ClaimRecord, len(s.Claimed))
 	for k, v := range s.Claimed {
 		c.Claimed[k] = v
+	}
+	c.Active = make(map[qlm.PubKey]int64, len(s.Active))
+	for k, v := range s.Active {
+		c.Active[k] = v
 	}
 	c.Punished = make(map[evidenceKey]int64, len(s.Punished))
 	for k, v := range s.Punished {
@@ -208,7 +219,7 @@ type Validator struct {
 func (s *State) Validators() []Validator {
 	m := map[qlm.PubKey]qlm.Amount{}
 	for _, u := range s.UTXOs {
-		if u.Kind == Stake {
+		if u.Kind == Stake && s.IsActive(u.Key) {
 			m[u.Key] += s.Value(u)
 		}
 	}
@@ -232,6 +243,10 @@ type Proposal struct {
 	Claims    []btc.InputClaim
 	Evidence  []Evidence
 	Round     int32
+	// LastCommit is precommits for the parent block, which keep validators
+	// active; Joins make stakers active.
+	LastCommit []Vote
+	Joins      []Join
 }
 
 // ErrTx wraps a reason a transaction is invalid in a block.
@@ -284,7 +299,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	stakeDecay := map[qlm.PubKey]qlm.Amount{} // v_k: what each validator's stake lost
 	for op, u := range n.UTXOs {
 		v := memo.Value(u.Value, u.D, d)
-		if u.Kind == Stake {
+		if u.Kind == Stake && s.IsActive(u.Key) {
 			stakeDecay[u.Key] += memo.Value(u.Value, u.D, s.D) - v
 		}
 		if v == 0 {
@@ -325,8 +340,57 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		}
 	}
 
+	// 1c. Liveness: precommits for the parent keep validators active, and
+	//     joins make stakers active from the next block.
+	var lastCommit []Vote
+	seenVote := map[qlm.PubKey]bool{}
+	for i := range p.LastCommit {
+		v := &p.LastCommit[i]
+		err := s.checkLastCommitVote(v)
+		if err == nil && seenVote[v.Key] {
+			err = errors.New("duplicate")
+		}
+		if err != nil {
+			if strict {
+				return nil, nil, fmt.Errorf("last commit vote %d: %w", i, err)
+			}
+			continue
+		}
+		seenVote[v.Key] = true
+		n.Active[v.Key] = h
+		lastCommit = append(lastCommit, *v)
+	}
+	hasStake := map[qlm.PubKey]bool{}
+	for _, u := range n.UTXOs {
+		if u.Kind == Stake {
+			hasStake[u.Key] = true
+		}
+	}
+	var joins []Join
+	if len(p.Joins) > MaxJoinsPerBlock && strict {
+		return nil, nil, errors.New("too many joins")
+	}
+	for i := range p.Joins {
+		j := &p.Joins[i]
+		err := s.checkJoin(j, h, hasStake)
+		if _, dup := n.Active[j.Key]; err == nil && dup {
+			err = errors.New("duplicate")
+		}
+		if err != nil {
+			if strict {
+				return nil, nil, fmt.Errorf("join %d: %w", i, err)
+			}
+			continue
+		}
+		n.Active[j.Key] = h
+		joins = append(joins, *j)
+		if len(joins) == MaxJoinsPerBlock {
+			break
+		}
+	}
+
 	// 2. Transactions. Inputs count at their decayed value; fees are destroyed.
-	b := &Block{Evidence: evidence}
+	b := &Block{Evidence: evidence, LastCommit: lastCommit, Joins: joins}
 	var fees []qlm.Amount
 	var feeTotal qlm.Amount
 	type created struct {
@@ -528,6 +592,19 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		n.LastUse = use
 		n.DecayPPM = s.Params.Decay.Next(s.DecayPPM, use)
 		n.Lambda = decay.Lambda(n.DecayPPM)
+	}
+
+	// Validators absent too long, or with no stake left, stop counting.
+	stillStaked := map[qlm.PubKey]bool{}
+	for _, u := range n.UTXOs {
+		if u.Kind == Stake {
+			stillStaked[u.Key] = true
+		}
+	}
+	for k, last := range n.Active {
+		if !stillStaked[k] || (s.Params.AbsentBlocks > 0 && h-last > s.Params.AbsentBlocks) {
+			delete(n.Active, k)
+		}
 	}
 
 	var staked, check qlm.Amount
@@ -739,7 +816,8 @@ func (s *State) Validate(b *Block, claims Claims) (*State, error) {
 	if b.Header.Round < 0 || b.Header.Producer != s.ProposerAt(b.Header.Round) {
 		return nil, errors.New("block produced out of turn")
 	}
-	want, n, err := s.Build(Proposal{b.Header.Time, b.Header.Producer, b.Header.BTCHeight, b.Txs, b.Claims, b.Evidence, b.Header.Round}, claims, true)
+	want, n, err := s.Build(Proposal{Time: b.Header.Time, Producer: b.Header.Producer, BTCHeight: b.Header.BTCHeight,
+		Txs: b.Txs, Claims: b.Claims, Evidence: b.Evidence, Round: b.Header.Round, LastCommit: b.LastCommit, Joins: b.Joins}, claims, true)
 	if err != nil {
 		return nil, err
 	}

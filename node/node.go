@@ -66,9 +66,11 @@ type Node struct {
 	seq     uint64
 	notify  []chan *chain.Block
 
-	net     *p2p.Net
-	engine  atomic.Pointer[consensus.Engine]
-	syncing sync.Mutex
+	net       *p2p.Net
+	joins     map[qlm.PubKey]chain.Join // stakers' joins awaiting a block
+	lastVotes []chain.Vote              // precommits of the last committed block
+	engine    atomic.Pointer[consensus.Engine]
+	syncing   sync.Mutex
 }
 
 type pendingClaim struct {
@@ -116,7 +118,7 @@ func New(cfg Config) (*Node, error) {
 	}
 	s, g := chain.Genesis(cfg.Params)
 	n := &Node{cfg: cfg, ix: ix, log: cfg.Log, state: s, genesis: g,
-		txIndex: map[qlm.Hash]TxLocation{}, byHash: map[qlm.Hash]int64{g.Header.Hash(): 0}, mempool: map[qlm.Hash]*pending{}, claims: map[btc.InputRef]*pendingClaim{}}
+		txIndex: map[qlm.Hash]TxLocation{}, byHash: map[qlm.Hash]int64{g.Header.Hash(): 0}, mempool: map[qlm.Hash]*pending{}, claims: map[btc.InputRef]*pendingClaim{}, joins: map[qlm.PubKey]chain.Join{}}
 	for h := int64(1); ; h++ {
 		var b chain.Block
 		if err := cfg.DB.Get(bucketBlocks, store.HeightKey(h), &b); errors.Is(err, store.ErrNotFound) {
@@ -129,6 +131,7 @@ func New(cfg Config) (*Node, error) {
 			return nil, fmt.Errorf("replaying block %d: %w", h, err)
 		}
 		n.state = ns
+		n.lastVotes = b.Votes
 		n.indexBlock(&b)
 	}
 	n.net = p2p.New(cfg.Peers, n.receive, cfg.Log)
@@ -343,6 +346,9 @@ func (n *Node) Run(ctx context.Context) error {
 	}
 	go n.net.Run(ctx)
 	n.syncPeers(ctx)
+	n.mu.Lock()
+	n.announceLocked()
+	n.mu.Unlock()
 	eng := consensus.New(cc, backend{n}, signer, n.log)
 	n.engine.Store(eng)
 	eng.Start()
@@ -400,7 +406,14 @@ func (n *Node) commitLocked(b *chain.Block, ns *chain.State) error {
 		return err
 	}
 	n.state = ns
+	n.lastVotes = b.Votes
 	n.indexBlock(b)
+	for k, j := range n.joins {
+		if !ns.NeedsJoin(k) || j.Height < ns.Height+1-chain.JoinWindow {
+			delete(n.joins, k)
+		}
+	}
+	n.announceLocked()
 	// Drop what was included and anything that no longer validates.
 	for id, p := range n.mempool {
 		if _, in := n.txIndex[id]; in {
