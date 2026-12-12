@@ -121,13 +121,8 @@ func (s *Server) supply(w http.ResponseWriter, _ *http.Request) {
 		"height": st.Height,
 		// QLM in existence: minted, less what Qualm's users have paid to use it.
 		"in_existence": st.Supply,
-		// QLM minted: the Bitcoin fees someone has come forward to claim,
-		// as they arrived, decayed from the Bitcoin block that paid them.
-		"minted": t.Minted,
-		// The same fees at face value (capped), and the part that decayed
-		// before anyone claimed it and so was never created.
-		"minted_nominal": t.MintedNominal,
-		"never_created":  t.MintedNominal - t.Minted,
+		// QLM minted: the Bitcoin fees someone has come forward to claim.
+		"minted":         t.Minted,
 		"founder":        t.Founder,
 		"fees_destroyed": t.Fees,
 		"decayed":        t.Decayed,
@@ -140,7 +135,7 @@ func (s *Server) supply(w http.ResponseWriter, _ *http.Request) {
 		"minted_half_empty_share": share(t.MintedHalfEmpty, t.Minted),
 		"decay_ppm":               st.DecayPPM,
 		"sources": map[string]any{
-			"bitcoin": map[string]any{"fees_claimed_sats": t.BTCFees, "minted_nominal": t.MintedNominal, "minted": t.Minted},
+			"bitcoin": map[string]any{"fees_claimed_sats": t.BTCFees, "minted": t.Minted},
 			// Accepted at one pang per grain once Scruple specifies its fees.
 			"scruple": map[string]any{"fees_claimed_grains": 0, "minted": 0},
 		},

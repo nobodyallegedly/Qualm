@@ -63,7 +63,7 @@ which reads input values from undo data). It may be pruned. Qualm reads each
 block once, when it is 100 blocks deep, and keeps what it needs in its own
 index: the header, the block's median fee rate and any in-transaction claims.
 Pruning must leave blocks in place until they are 100 deep, and at first start
-the 2,016 blocks before the genesis height must still be there; `prune=8000`
+the 2,016 blocks before the anchor must still be there; `prune=8000`
 is ample. Claimants, wallets and light clients never need a Bitcoin node.
 
 To claim a real transaction's fee, add the output printed by
@@ -132,24 +132,13 @@ To claim a real transaction's fee, add the output printed by
   once. The transaction must be in a Bitcoin block at or below the Qualm
   block's Bitcoin height, so it is 100 deep. An `OP_RETURN` claim takes
   precedence over all of them.
-* **Decay from origin.** Claimed QLM arrives as if it had existed since the
-  Bitcoin block that paid the fee, so waiting to claim saves nothing, and
-  there is no deadline. The origin is the block's median time past (as
-  bitcoind reports `mediantime`). Before genesis the ceiling rate (0.23% a
-  week, the rate the chain starts at) runs from the origin to genesis, in
-  whole minutes; after it, the index the chain actually had, read from the
-  weekly rate segments (`State.Segments`). Both claim paths use the rule.
-  `nominal` and `amount` on each mint, `minted_nominal` in each header, and
-  `minted_nominal` and `never_created` in `/v1/supply` show the fee at face
-  value and what arrived. A 0.1 BTC fee from 2010 claimed at a 26 December
-  2026 genesis arrives as 0.0139 QLM; from 2017, 0.0339; from 2024, 0.0724
-  (`chain/testdata/origin_vectors.json`, checked by `check_origin.py`).
-* **Before Qualm's start.** A pruned node cannot compute median fee rates
-  for old blocks, so the genesis names the SHA-256 of a history file of every
-  earlier block's median fee rate and weight (`btc.History`). It is built
-  once from an unpruned node with `qualmd -build-history`. Anyone can
-  rebuild it and compare. Headers for old blocks come from the validator's
-  own bitcoind, which keeps every header even when pruned.
+* **Forward only.** Genesis commits to an anchor Bitcoin block
+  (`btc_start_height` and its hash, `btc_anchor`). Only fees in blocks after
+  it can be claimed, by either path; anything at or before it is refused, so
+  nothing exists at launch that was not paid for afterwards. A claim mints
+  at face value (capped) in the block that includes it and decays from
+  there. Every validator checks at start, and the chain checks in its first
+  block, that its bitcoind has the anchor.
 * **Founder share φ.** `founder_ppm` and `founder_key` are genesis
   parameters printed in every header. The default is zero.
 * **Validation.** A validator rebuilds each block from its proposal (time,
@@ -184,7 +173,7 @@ All amounts are integer pangs (1 QLM = 100,000,000 pangs). CORS is open.
 |---|---|
 | `GET /v1/status` | Height, tip, next proposer, Bitcoin heights, supply |
 | `GET /v1/params` | Genesis parameters |
-| `GET /v1/supply` | In existence, minted (as arrived), minted at face value, never created, founder, fees destroyed, decayed, rebates, remainder, staked, the share minted from Bitcoin blocks less than half full, the decay rate; Bitcoin and Scruple columns |
+| `GET /v1/supply` | In existence, minted, founder, fees destroyed, decayed, rebates, remainder, staked, the share minted from Bitcoin blocks less than half full, the decay rate; Bitcoin and Scruple columns |
 | `GET /v1/decay` | Current weekly rate, annual loss at that rate, λ, D, last measured use, target, next update |
 | `GET /v1/blocks?before=&limit=` | Recent headers |
 | `GET /v1/blocks/{height or hash}` | A block with its txids, per-tx fees and rebates |
@@ -228,11 +217,11 @@ inputs per block of delay, so wallets leave a margin and may set `expiry`.
 go test ./...
 ```
 
-They cover the decay vectors, decay from origin (2010, 2017 and 2024 fees, later claims after genesis, both claim paths before genesis), the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the founder
+They cover the decay vectors, the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the founder
 share, rebates and destroyed fees, wash trading losing at least half its fee,
 dust removal, stake taking over from the bootstrap key, forged signatures,
 double spends, tampered blocks (skipped claims, inflated settlement, missing
-or foreign votes), Merkle proofs and the 64-byte-transaction defence, BIP-322 against the BIP's own vectors, after-the-fact claims (pro-rata shares, wrong signer, changed key, missing or repeated parents, depth, OP_RETURN precedence, each input once), the history file, median
+or foreign votes), Merkle proofs and the 64-byte-transaction defence, BIP-322 against the BIP's own vectors, forward-only issuance (claims at or before the anchor refused by both paths, a wrong anchor refused), after-the-fact claims (pro-rata shares, wrong signer, changed key, missing or repeated parents, depth, OP_RETURN precedence, each input once), median
 fee rates by vbytes, an end-to-end devnet through the API with a restart,
 consensus with four in-process validators (agreement, one down, two down
 halts, an equivocator slashed, inclusion lists forcing a censored

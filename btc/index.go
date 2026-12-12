@@ -55,9 +55,6 @@ type Index struct {
 	claims  map[chainhash.Hash]int64 // in-transaction claims by txid
 	next    int64
 
-	// History covers the heights before Start, for claims on old
-	// transactions; nil if none was loaded.
-	History *History
 	headers map[int64]wire.BlockHeader // cached headers before Start
 }
 
@@ -193,12 +190,6 @@ func (ix *Index) HeaderAt(h int64) (wire.BlockHeader, error) {
 
 // WeightAt returns a final block's weight, if known.
 func (ix *Index) WeightAt(h int64) (int64, bool) {
-	if h < ix.Start {
-		if ix.History == nil || h < 0 || h >= int64(len(ix.History.Weight)) {
-			return 0, false
-		}
-		return ix.History.Weight[h], true
-	}
 	s, ok := ix.Get(h)
 	if !ok {
 		return 0, false
@@ -208,19 +199,13 @@ func (ix *Index) WeightAt(h int64) (int64, bool) {
 
 // ReferenceRate returns the reference fee rate (sat/kvB) for a transaction
 // confirmed at height h: the lower median of the median fee rates of the
-// ReferenceWindow blocks before h, skipping empty blocks. Heights before the
-// index's start come from its History; without one they are absent.
+// ReferenceWindow blocks before h, skipping empty blocks. The index starts
+// a full window before the anchor, so every claimable height has one.
 func (ix *Index) ReferenceRate(h int64) int64 {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	var meds []int64
 	for x := h - ReferenceWindow; x < h; x++ {
-		if x < ix.Start {
-			if ix.History != nil && x >= 0 && x < int64(len(ix.History.Median)) && ix.History.Median[x] >= 0 {
-				meds = append(meds, ix.History.Median[x])
-			}
-			continue
-		}
 		if s, ok := ix.scanned[x]; ok && s.HasMedian {
 			meds = append(meds, s.Median)
 		}
