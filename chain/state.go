@@ -1,0 +1,458 @@
+package chain
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math/big"
+	"sort"
+
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
+
+	"github.com/nobodyallegedly/qualm/btc"
+	"github.com/nobodyallegedly/qualm/decay"
+	"github.com/nobodyallegedly/qualm/qlm"
+)
+
+// Params are fixed at genesis. Changing any of them is a hard fork.
+type Params struct {
+	ChainID      string `json:"chain_id"`
+	GenesisTime  int64  `json:"genesis_time"`
+	BlockSeconds int64  `json:"block_seconds"` // 60
+
+	// BTCStartHeight is the Bitcoin height the chain starts from: in-transaction
+	// claims are read from the blocks after it.
+	BTCStartHeight int64 `json:"btc_start_height"`
+	// ClaimDepth is how many confirmations a Bitcoin block needs before its
+	// claims are minted (100, as for a coinbase).
+	ClaimDepth int64 `json:"claim_depth"`
+	// MaxBTCBlocksPerBlock bounds how far one Qualm block may advance through
+	// Bitcoin, so catching up is spread over several blocks.
+	MaxBTCBlocksPerBlock int64 `json:"max_btc_blocks_per_block"`
+	MaxTxsPerBlock       int   `json:"max_txs_per_block"`
+
+	// FounderPPM is the founder's share φ, in millionths of each claim,
+	// minted on top of the claim to FounderKey. It is printed in every header.
+	FounderPPM uint32     `json:"founder_ppm"`
+	FounderKey qlm.PubKey `json:"founder_key"`
+
+	// Bootstrap produces blocks while no QLM is staked: at genesis, there is
+	// nothing to stake.
+	Bootstrap qlm.PubKey `json:"bootstrap"`
+}
+
+// DefaultParams are mainnet's parameters, less the keys and start height.
+func DefaultParams() Params {
+	return Params{ChainID: "qualm", BlockSeconds: 60, ClaimDepth: 100, MaxBTCBlocksPerBlock: 6, MaxTxsPerBlock: 5000}
+}
+
+// Claims is a validator's view of Bitcoin: final blocks and their claims.
+type Claims interface {
+	Final() int64
+	Get(height int64) (*btc.Scanned, bool)
+	ReferenceRate(height int64) int64
+}
+
+// Totals are running sums since genesis.
+type Totals struct {
+	Minted    qlm.Amount `json:"minted"`
+	Founder   qlm.Amount `json:"founder"`
+	Fees      qlm.Amount `json:"fees_destroyed"`
+	Decayed   qlm.Amount `json:"decayed"`
+	Rebates   qlm.Amount `json:"rebates"`
+	Remainder qlm.Amount `json:"remainder"`
+	BTCFees   int64      `json:"btc_fees_claimed"` // sats of Bitcoin fee claimed, before the cap
+}
+
+// ClaimRecord says where a Bitcoin transaction's claim was minted.
+type ClaimRecord struct {
+	Height int64    `json:"height"` // Qualm height
+	Mint   qlm.Hash `json:"mint"`
+}
+
+// State is the ledger after a block.
+type State struct {
+	Params    Params
+	Height    int64
+	Tip       qlm.Hash
+	Time      int64
+	BTCHeight int64
+	UTXOs     map[OutPoint]*UTXO
+	Supply    qlm.Amount
+	Claimed   map[chainhash.Hash]ClaimRecord
+	Totals    Totals
+}
+
+// Genesis returns the genesis block and the state after it. The genesis
+// block contains no coins.
+func Genesis(p Params) (*State, *Block) {
+	b := &Block{Header: Header{
+		ChainID: p.ChainID, Height: 0, Time: p.GenesisTime, BTCHeight: p.BTCStartHeight,
+		FounderPPM: p.FounderPPM, FounderKey: p.FounderKey,
+	}}
+	b.Header.BodyRoot = b.BodyRoot()
+	b.Header.UTXORoot = utxoRoot(nil)
+	s := &State{
+		Params: p, Height: 0, Tip: b.Header.Hash(), Time: p.GenesisTime, BTCHeight: p.BTCStartHeight,
+		UTXOs: map[OutPoint]*UTXO{}, Claimed: map[chainhash.Hash]ClaimRecord{},
+	}
+	return s, b
+}
+
+// Clone copies the state so a block can be tried without harming it.
+func (s *State) Clone() *State {
+	c := *s
+	c.UTXOs = make(map[OutPoint]*UTXO, len(s.UTXOs))
+	for k, v := range s.UTXOs {
+		c.UTXOs[k] = v // UTXOs are never mutated in place
+	}
+	c.Claimed = make(map[chainhash.Hash]ClaimRecord, len(s.Claimed))
+	for k, v := range s.Claimed {
+		c.Claimed[k] = v
+	}
+	return &c
+}
+
+// ValueAt is what an output is worth at height h.
+func (u *UTXO) ValueAt(h int64) qlm.Amount { return decay.Value(u.Value, u.Height, h) }
+
+// Validator is a key with stake.
+type Validator struct {
+	Key   qlm.PubKey `json:"key"`
+	Stake qlm.Amount `json:"stake"`
+}
+
+// Validators returns stake by key, valued at the state's height, sorted by key.
+func (s *State) Validators() []Validator {
+	m := map[qlm.PubKey]qlm.Amount{}
+	for _, u := range s.UTXOs {
+		if u.Kind == Stake {
+			m[u.Key] += u.ValueAt(s.Height)
+		}
+	}
+	var vs []Validator
+	for k, v := range m {
+		if v > 0 {
+			vs = append(vs, Validator{k, v})
+		}
+	}
+	sort.Slice(vs, func(i, j int) bool { return compareHash(qlm.Hash(vs[i].Key), qlm.Hash(vs[j].Key)) < 0 })
+	return vs
+}
+
+// Proposer picks the producer of the next block, weighted by stake. With no
+// stake, it is the bootstrap key.
+func (s *State) Proposer() qlm.PubKey {
+	vs := s.Validators()
+	var total uint64
+	for _, v := range vs {
+		total += uint64(v.Stake)
+	}
+	if total == 0 {
+		return s.Params.Bootstrap
+	}
+	var w qlm.Writer
+	w.Fixed(s.Tip[:])
+	w.I64(s.Height + 1)
+	seed := qlm.TaggedHash("QLM/proposer", w.B)
+	r := binary.LittleEndian.Uint64(seed[:8]) % total
+	for _, v := range vs {
+		if r < uint64(v.Stake) {
+			return v.Key
+		}
+		r -= uint64(v.Stake)
+	}
+	panic("unreachable")
+}
+
+// Proposal is what a producer chooses; everything else in a block follows
+// from it and the previous state.
+type Proposal struct {
+	Time      int64
+	Producer  qlm.PubKey
+	BTCHeight int64
+	Txs       []Tx
+}
+
+// ErrTx wraps a reason a transaction is invalid in a block.
+type ErrTx struct {
+	Index int
+	Err   error
+}
+
+func (e *ErrTx) Error() string { return fmt.Sprintf("tx %d: %v", e.Index, e.Err) }
+
+// Build applies a proposal to a copy of s and returns the resulting unsigned
+// block and state. If strict is false, invalid transactions are dropped
+// instead of failing the block, which is how producers assemble blocks.
+func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, error) {
+	n := s.Clone()
+	h := s.Height + 1
+	if p.Time <= s.Time {
+		return nil, nil, errors.New("block time must be after its parent's")
+	}
+	if p.BTCHeight < s.BTCHeight || p.BTCHeight-s.BTCHeight > s.Params.MaxBTCBlocksPerBlock {
+		return nil, nil, fmt.Errorf("bitcoin height %d out of range after %d", p.BTCHeight, s.BTCHeight)
+	}
+	if p.BTCHeight > s.BTCHeight && (claims == nil || p.BTCHeight > claims.Final()) {
+		return nil, nil, fmt.Errorf("bitcoin block %d is not final here yet", p.BTCHeight)
+	}
+	if len(p.Txs) > s.Params.MaxTxsPerBlock {
+		if strict {
+			return nil, nil, errors.New("too many transactions")
+		}
+		p.Txs = p.Txs[:s.Params.MaxTxsPerBlock]
+	}
+
+	// 1. Decay. Every output is revalued at h; what they lost is the pot.
+	//    Outputs worth less than one pang are removed.
+	var after qlm.Amount
+	for op, u := range n.UTXOs {
+		v := u.ValueAt(h)
+		if v == 0 {
+			delete(n.UTXOs, op)
+			continue
+		}
+		after += v
+	}
+	pot := s.Supply - after
+	if pot < 0 {
+		return nil, nil, errors.New("decay increased value")
+	}
+
+	// 2. Transactions. Inputs count at their decayed value; fees are destroyed.
+	b := &Block{}
+	var fees []qlm.Amount
+	var feeTotal qlm.Amount
+	type created struct {
+		op OutPoint
+		u  *UTXO
+	}
+	var outs []created
+	for i := range p.Txs {
+		tx := &p.Txs[i]
+		fee, err := n.checkTx(tx, h)
+		if err != nil {
+			if strict {
+				return nil, nil, &ErrTx{i, err}
+			}
+			continue
+		}
+		for _, in := range tx.Inputs {
+			delete(n.UTXOs, in.Prev)
+		}
+		id := tx.ID()
+		for j, o := range tx.Outputs {
+			outs = append(outs, created{OutPoint{id, uint32(j)}, &UTXO{o, h}})
+		}
+		b.Txs = append(b.Txs, *tx)
+		fees = append(fees, fee)
+		feeTotal += fee
+	}
+
+	// 3. Mints for every in-transaction claim in the Bitcoin blocks passed.
+	var minted, founder qlm.Amount
+	for bh := s.BTCHeight + 1; bh <= p.BTCHeight; bh++ {
+		sc, ok := claims.Get(bh)
+		if !ok {
+			return nil, nil, fmt.Errorf("bitcoin block %d missing from index", bh)
+		}
+		for _, f := range sc.Claims {
+			if _, dup := n.Claimed[f.Txid]; dup {
+				continue
+			}
+			m := Mint{Claim: f, Reference: claims.ReferenceRate(f.BTCHeight)}
+			m.Cap = qlm.Amount(btc.Cap(f.VSize, m.Reference))
+			m.Amount = min(qlm.Amount(f.Fee), m.Cap)
+			if _, err := schnorr.ParsePubKey(f.Key[:]); err != nil {
+				m.Amount = 0 // the claim names no spendable key; it is used up
+			}
+			if !s.Params.FounderKey.IsZero() {
+				m.Founder = mulDiv(m.Amount, qlm.Amount(s.Params.FounderPPM), 1_000_000)
+			}
+			id := m.ID()
+			if m.Amount > 0 {
+				outs = append(outs, created{OutPoint{id, 0}, &UTXO{Output{m.Amount, f.Key, Plain}, h}})
+			}
+			if m.Founder > 0 {
+				outs = append(outs, created{OutPoint{id, 1}, &UTXO{Output{m.Founder, s.Params.FounderKey, Plain}, h}})
+			}
+			n.Claimed[f.Txid] = ClaimRecord{h, id}
+			n.Totals.BTCFees += f.Fee
+			minted += m.Amount
+			founder += m.Founder
+			b.Mints = append(b.Mints, m)
+		}
+	}
+
+	// 4. Settlement: rebates strictly below each fee, never above half of it,
+	//    and the remainder of the pot to the producer.
+	var rebates qlm.Amount
+	for i, f := range fees {
+		r := min(f/2, mulDiv(pot, f, feeTotal))
+		rebates += r
+		if r > 0 {
+			b.Settlement = append(b.Settlement, Output{r, b.Txs[i].RebateTo, Plain})
+		}
+	}
+	remainder := pot - rebates
+	if remainder > 0 {
+		b.Settlement = append(b.Settlement, Output{remainder, p.Producer, Plain})
+	}
+	sid := SettlementID(h)
+	for j, o := range b.Settlement {
+		outs = append(outs, created{OutPoint{sid, uint32(j)}, &UTXO{o, h}})
+	}
+	for _, c := range outs {
+		n.UTXOs[c.op] = c.u
+	}
+
+	// 5. The ledger.
+	n.Supply = s.Supply - feeTotal + minted + founder
+	n.Height, n.Time, n.BTCHeight = h, p.Time, p.BTCHeight
+	n.Totals.Minted += minted
+	n.Totals.Founder += founder
+	n.Totals.Fees += feeTotal
+	n.Totals.Decayed += pot
+	n.Totals.Rebates += rebates
+	n.Totals.Remainder += remainder
+	var staked, check qlm.Amount
+	for _, u := range n.UTXOs {
+		v := u.ValueAt(h)
+		check += v
+		if u.Kind == Stake {
+			staked += v
+		}
+	}
+	if check != n.Supply {
+		return nil, nil, fmt.Errorf("ledger does not balance: outputs %d, supply %d", check, n.Supply)
+	}
+	b.Header = Header{
+		ChainID: s.Params.ChainID, Height: h, Prev: s.Tip, Time: p.Time,
+		BTCHeight: p.BTCHeight, Producer: p.Producer,
+		Pot: pot, Rebates: rebates, Remainder: remainder, Fees: feeTotal,
+		Minted: minted, Founder: founder, Supply: n.Supply, Staked: staked,
+		FounderPPM: s.Params.FounderPPM, FounderKey: s.Params.FounderKey,
+	}
+	b.Header.BodyRoot = b.BodyRoot()
+	b.Header.UTXORoot = utxoRoot(n.UTXOs)
+	n.Tip = b.Header.Hash()
+	return b, n, nil
+}
+
+// checkTx validates a transaction against the state at height h (after this
+// block's decay and earlier transactions) and returns its fee.
+func (s *State) checkTx(tx *Tx, h int64) (qlm.Amount, error) {
+	if len(tx.Inputs) == 0 {
+		return 0, errors.New("no inputs")
+	}
+	if tx.Expiry != 0 && h > tx.Expiry {
+		return 0, errors.New("expired")
+	}
+	if _, err := schnorr.ParsePubKey(tx.RebateTo[:]); err != nil {
+		return 0, errors.New("rebate key is not a valid public key")
+	}
+	id := tx.ID()
+	seen := map[OutPoint]bool{}
+	var in, out qlm.Amount
+	for _, inp := range tx.Inputs {
+		if seen[inp.Prev] {
+			return 0, errors.New("input spent twice")
+		}
+		seen[inp.Prev] = true
+		u, ok := s.UTXOs[inp.Prev]
+		if !ok {
+			return 0, fmt.Errorf("input %s:%d is not unspent", inp.Prev.Tx, inp.Prev.Index)
+		}
+		if !qlm.Verify(u.Key, id, inp.Sig) {
+			return 0, fmt.Errorf("bad signature on input %s:%d", inp.Prev.Tx, inp.Prev.Index)
+		}
+		in += u.ValueAt(h)
+	}
+	for _, o := range tx.Outputs {
+		if o.Value <= 0 {
+			return 0, errors.New("output value must be positive")
+		}
+		if o.Kind != Plain && o.Kind != Stake {
+			return 0, errors.New("unknown output kind")
+		}
+		if _, err := schnorr.ParsePubKey(o.Key[:]); err != nil {
+			return 0, errors.New("output key is not a valid public key")
+		}
+		out += o.Value
+		if out < 0 {
+			return 0, errors.New("output overflow")
+		}
+	}
+	if out > in {
+		return 0, fmt.Errorf("outputs %s exceed decayed inputs %s", out, in)
+	}
+	return in - out, nil
+}
+
+// Apply validates a block against s and returns the new state. A validator
+// recomputes the block from its proposal and requires an identical header
+// and body; then it checks the votes.
+func (s *State) Apply(b *Block, claims Claims) (*State, error) {
+	if b.Header.Height != s.Height+1 || b.Header.Prev != s.Tip {
+		return nil, errors.New("block does not extend the tip")
+	}
+	if b.Header.Producer != s.Proposer() {
+		return nil, errors.New("block produced out of turn")
+	}
+	want, n, err := s.Build(Proposal{b.Header.Time, b.Header.Producer, b.Header.BTCHeight, b.Txs}, claims, true)
+	if err != nil {
+		return nil, err
+	}
+	if want.Header.BodyRoot != b.BodyRoot() {
+		return nil, errors.New("mints or settlement differ from what the block's transactions and Bitcoin require")
+	}
+	if want.Header.Hash() != b.Header.Hash() {
+		return nil, errors.New("header does not match the ledger")
+	}
+	if err := s.CheckVotes(n.Tip, b.Votes); err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+// CheckVotes requires signatures from more than two thirds of stake, or from
+// the bootstrap key while there is no stake.
+func (s *State) CheckVotes(hash qlm.Hash, votes []Vote) error {
+	vs := s.Validators()
+	stake := map[qlm.PubKey]qlm.Amount{}
+	var total qlm.Amount
+	for _, v := range vs {
+		stake[v.Key] = v.Stake
+		total += v.Stake
+	}
+	if total == 0 {
+		stake[s.Params.Bootstrap] = 1
+		total = 1
+	}
+	var signed qlm.Amount
+	counted := map[qlm.PubKey]bool{}
+	for _, v := range votes {
+		if counted[v.Key] || stake[v.Key] == 0 || !qlm.Verify(v.Key, hash, v.Sig) {
+			continue
+		}
+		counted[v.Key] = true
+		signed += stake[v.Key]
+	}
+	lhs := new(big.Int).Mul(big.NewInt(3), big.NewInt(int64(signed)))
+	rhs := new(big.Int).Mul(big.NewInt(2), big.NewInt(int64(total)))
+	if lhs.Cmp(rhs) <= 0 {
+		return fmt.Errorf("votes carry %d of %d stake, need more than two thirds", signed, total)
+	}
+	return nil
+}
+
+// mulDiv computes floor(a*b/c) without overflow. It returns 0 when c is 0.
+func mulDiv(a, b, c qlm.Amount) qlm.Amount {
+	if c == 0 {
+		return 0
+	}
+	r := new(big.Int).Mul(big.NewInt(int64(a)), big.NewInt(int64(b)))
+	return qlm.Amount(r.Quo(r, big.NewInt(int64(c))).Int64())
+}

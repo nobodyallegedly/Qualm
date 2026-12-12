@@ -1,0 +1,339 @@
+package chain
+
+import (
+	"context"
+	"testing"
+
+	"github.com/nobodyallegedly/qualm/btc"
+	"github.com/nobodyallegedly/qualm/qlm"
+	"github.com/nobodyallegedly/qualm/store"
+)
+
+type harness struct {
+	t      *testing.T
+	btc    *btc.Mock
+	ix     *btc.Index
+	s      *State
+	boot   qlm.PrivKey
+	blocks []*Block
+}
+
+func newHarness(t *testing.T, founderPPM uint32, founder qlm.PubKey) *harness {
+	t.Helper()
+	m := btc.NewMock(30, 1000) // background traffic at 1,000 sat/vB
+	db, _ := store.Open("")
+	p := DefaultParams()
+	p.ChainID = "qualm-test"
+	p.ClaimDepth = 3
+	p.BTCStartHeight = 30 - 2
+	p.FounderPPM, p.FounderKey = founderPPM, founder
+	boot := qlm.NewPrivKey()
+	p.Bootstrap = boot.PubKey()
+	ix, err := btc.NewIndex(m, db, 0, p.ClaimDepth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, g := Genesis(p)
+	return &harness{t: t, btc: m, ix: ix, s: s, boot: boot, blocks: []*Block{g}}
+}
+
+// next builds, signs, re-validates and applies a block.
+func (h *harness) next(producer qlm.PrivKey, txs ...Tx) *Block {
+	h.t.Helper()
+	if err := h.ix.Sync(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+	target := min(h.ix.Final(), h.s.BTCHeight+h.s.Params.MaxBTCBlocksPerBlock)
+	b, _, err := h.s.Build(Proposal{h.s.Time + 60, producer.PubKey(), target, txs}, h.ix, false)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	b.Sign(producer)
+	n, err := h.s.Apply(b, h.ix)
+	if err != nil {
+		h.t.Fatalf("own block rejected: %v", err)
+	}
+	h.s = n
+	h.blocks = append(h.blocks, b)
+	h.checkInvariant()
+	return b
+}
+
+func (h *harness) checkInvariant() {
+	h.t.Helper()
+	s := h.s
+	if s.Supply != s.Totals.Minted+s.Totals.Founder-s.Totals.Fees {
+		h.t.Fatalf("supply %d != minted %d + founder %d - fees %d", s.Supply, s.Totals.Minted, s.Totals.Founder, s.Totals.Fees)
+	}
+	if s.Totals.Decayed != s.Totals.Rebates+s.Totals.Remainder {
+		h.t.Fatal("pot not fully paid out")
+	}
+}
+
+// claim pays a Bitcoin fee naming key and mines it deep enough to mint.
+func (h *harness) claim(fee int64, key qlm.PubKey) {
+	h.t.Helper()
+	if _, err := h.btc.Pay(fee, &key); err != nil {
+		h.t.Fatal(err)
+	}
+	h.btc.Mine(int(h.s.Params.ClaimDepth))
+}
+
+func (h *harness) owner(op OutPoint) (qlm.PubKey, bool) {
+	u, ok := h.s.UTXOs[op]
+	if !ok {
+		return qlm.PubKey{}, false
+	}
+	return u.Key, true
+}
+
+func (h *harness) outputsOf(k qlm.PubKey) (ops []OutPoint, total qlm.Amount) {
+	for op, u := range h.s.UTXOs {
+		if u.Key == k {
+			ops = append(ops, op)
+			total += u.ValueAt(h.s.Height)
+		}
+	}
+	sortOutPoints(ops)
+	return
+}
+
+func TestClaimMintsFeeUpToCap(t *testing.T) {
+	h := newHarness(t, 0, qlm.PubKey{})
+	alice := qlm.NewPrivKey()
+	h.claim(2000, alice.PubKey()) // well below 1,000 sat/vB × size: not capped
+	var mints []Mint
+	for i := 0; i < 3 && len(mints) == 0; i++ {
+		mints = h.next(h.boot).Mints
+	}
+	if len(mints) != 1 || mints[0].Amount != 2000 {
+		t.Fatalf("mints: %+v", mints)
+	}
+	if _, bal := h.outputsOf(alice.PubKey()); bal != 2000 {
+		t.Fatalf("alice has %d pangs, want 2000", bal)
+	}
+
+	// Overpaying is permitted, not rewarded.
+	bob := qlm.NewPrivKey()
+	h.claim(10_000_000, bob.PubKey())
+	mints = nil
+	for i := 0; i < 3 && len(mints) == 0; i++ {
+		mints = h.next(h.boot).Mints
+	}
+	m := mints[0]
+	if m.Reference != 1_000_000 || m.Amount != m.Cap || m.Cap != qlm.Amount(m.Claim.VSize*1000) {
+		t.Fatalf("expected the cap at 10 sat/vB × %d vB, got %+v", m.Claim.VSize, m)
+	}
+}
+
+func TestFounderShareIsPrinted(t *testing.T) {
+	founder := qlm.NewPrivKey().PubKey()
+	h := newHarness(t, 50_000, founder) // φ = 5%
+	h.claim(2000, qlm.NewPrivKey().PubKey())
+	var b *Block
+	for i := 0; i < 3; i++ {
+		if b = h.next(h.boot); len(b.Mints) > 0 {
+			break
+		}
+	}
+	if b.Header.Founder != 100 || b.Header.FounderPPM != 50_000 || b.Header.FounderKey != founder {
+		t.Fatalf("header: %+v", b.Header)
+	}
+}
+
+func mature(h *harness) {
+	for i := 0; i < 4; i++ {
+		h.next(h.boot)
+	}
+}
+
+func TestTransferDecaysRebatesAndDestroysFee(t *testing.T) {
+	h := newHarness(t, 0, qlm.PubKey{})
+	alice, bob := qlm.NewPrivKey(), qlm.NewPrivKey()
+	h.claim(10_000, alice.PubKey())
+	h.claim(10_000, alice.PubKey())
+	mature(h)
+	// Let a week pass so the pot is not trivial.
+	for i := 0; i < 50; i++ {
+		h.next(h.boot)
+	}
+	ops, bal := h.outputsOf(alice.PubKey())
+	if bal >= 20_000 || bal < 19_990 {
+		t.Fatalf("alice balance %d: expected a little decay", bal)
+	}
+	tx := Tx{RebateTo: alice.PubKey(), Outputs: []Output{{Value: bal - 400, Key: bob.PubKey()}}}
+	for _, op := range ops {
+		tx.Inputs = append(tx.Inputs, Input{Prev: op})
+	}
+	tx.Sign(alice, h.owner)
+	b := h.next(h.boot, tx)
+	if len(b.Txs) != 1 {
+		t.Fatal("transaction not included")
+	}
+	hd := b.Header
+	if hd.Fees < 400 {
+		t.Fatalf("fee %d", hd.Fees)
+	}
+	if hd.Rebates > hd.Fees/2 || hd.Rebates != min(hd.Fees/2, hd.Pot) {
+		t.Fatalf("rebate %d for fee %d and pot %d", hd.Rebates, hd.Fees, hd.Pot)
+	}
+	if hd.Remainder != hd.Pot-hd.Rebates {
+		t.Fatal("remainder")
+	}
+	if _, got := h.outputsOf(bob.PubKey()); got != bal-400 {
+		t.Fatalf("bob has %d", got)
+	}
+}
+
+func TestWashTradingLosesAtLeastHalfTheFee(t *testing.T) {
+	h := newHarness(t, 0, qlm.PubKey{})
+	// The producer is the bootstrap key here and trades with itself.
+	h.claim(100_000, h.boot.PubKey())
+	mature(h)
+	for i := 0; i < 20; i++ {
+		h.next(h.boot)
+	}
+	for round := 0; round < 5; round++ {
+		ops, before := h.outputsOf(h.boot.PubKey())
+		fee := qlm.Amount(1000 * (round + 1))
+		tx := Tx{RebateTo: h.boot.PubKey(), Outputs: []Output{{Value: before - fee, Key: h.boot.PubKey()}}}
+		for _, op := range ops {
+			tx.Inputs = append(tx.Inputs, Input{Prev: op})
+		}
+		tx.Sign(h.boot, h.owner)
+		// Counterfactual: the same block without the trade.
+		quiet, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), h.s.BTCHeight, nil}, h.ix, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := h.next(h.boot, tx)
+		_, after := h.outputsOf(h.boot.PubKey())
+		// After the trade the producer holds (before decayed) − fee + rebate +
+		// remainder. Without it, (before decayed) + quiet remainder.
+		withTrade := after
+		withoutTrade := after + b.Header.Fees - b.Header.Rebates - b.Header.Remainder + quiet.Header.Remainder
+		if loss := withoutTrade - withTrade; loss < b.Header.Fees/2 {
+			t.Fatalf("round %d: wash trade lost only %d on a fee of %d", round, loss, b.Header.Fees)
+		}
+	}
+}
+
+func TestValidatorRejectsTamperedBlocks(t *testing.T) {
+	h := newHarness(t, 0, qlm.PubKey{})
+	alice := qlm.NewPrivKey()
+	h.claim(5000, alice.PubKey())
+	if err := h.ix.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	target := min(h.ix.Final(), h.s.BTCHeight+h.s.Params.MaxBTCBlocksPerBlock)
+	b, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), target, nil}, h.ix, false)
+	if err != nil || len(b.Mints) != 1 {
+		t.Fatalf("setup: %v %d", err, len(b.Mints))
+	}
+
+	skip := *b
+	skip.Mints = nil
+	skip.Header.Minted = 0
+	skip.Header.BodyRoot = skip.BodyRoot()
+	skip.Sign(h.boot)
+	if _, err := h.s.Apply(&skip, h.ix); err == nil {
+		t.Fatal("accepted a block that skips an in-transaction claim")
+	}
+
+	greedy := *b
+	greedy.Settlement = []Output{{Value: 1_000_000, Key: h.boot.PubKey()}}
+	greedy.Header.BodyRoot = greedy.BodyRoot()
+	greedy.Sign(h.boot)
+	if _, err := h.s.Apply(&greedy, h.ix); err == nil {
+		t.Fatal("accepted a block that pays its producer more than the pot")
+	}
+
+	unsigned := *b
+	if _, err := h.s.Apply(&unsigned, h.ix); err == nil {
+		t.Fatal("accepted an unsigned block")
+	}
+
+	b.Sign(qlm.NewPrivKey())
+	if _, err := h.s.Apply(b, h.ix); err == nil {
+		t.Fatal("accepted a block signed by a stranger")
+	}
+}
+
+func TestDustIsRemovedIntoThePot(t *testing.T) {
+	h := newHarness(t, 0, qlm.PubKey{})
+	alice := qlm.NewPrivKey()
+	h.claim(3000, alice.PubKey())
+	mature(h)
+	ops, bal := h.outputsOf(alice.PubKey())
+	// Send one pang to bob; it decays to zero in the next block.
+	bob := qlm.NewPrivKey().PubKey()
+	tx := Tx{RebateTo: alice.PubKey(), Inputs: []Input{{Prev: ops[0]}},
+		Outputs: []Output{{Value: 1, Key: bob}, {Value: bal - 100, Key: alice.PubKey()}}}
+	tx.Sign(alice, h.owner)
+	h.next(h.boot, tx)
+	if _, got := h.outputsOf(bob); got != 1 {
+		t.Fatalf("bob should hold one pang for one block, has %d", got)
+	}
+	h.next(h.boot)
+	if ops, _ := h.outputsOf(bob); len(ops) != 0 {
+		t.Fatal("dust output survived")
+	}
+}
+
+func TestStakeTakesOverFromBootstrap(t *testing.T) {
+	h := newHarness(t, 0, qlm.PubKey{})
+	val := qlm.NewPrivKey()
+	h.claim(50_000, val.PubKey())
+	mature(h)
+	ops, bal := h.outputsOf(val.PubKey())
+	tx := Tx{RebateTo: val.PubKey(), Inputs: []Input{{Prev: ops[0]}},
+		Outputs: []Output{{Value: bal - 100, Key: val.PubKey(), Kind: Stake}}}
+	tx.Sign(val, h.owner)
+	h.next(h.boot, tx)
+	if p := h.s.Proposer(); p != val.PubKey() {
+		t.Fatal("the only staker should propose")
+	}
+	// The bootstrap key can no longer produce.
+	b, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), h.s.BTCHeight, nil}, h.ix, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Sign(h.boot)
+	if _, err := h.s.Apply(b, h.ix); err == nil {
+		t.Fatal("bootstrap key produced after stake existed")
+	}
+	// The staker produces, and is paid the pot, from which its own stake's
+	// decay is also drawn.
+	h.next(val)
+	if len(h.s.Validators()) != 1 {
+		t.Fatal("validator set")
+	}
+}
+
+func TestDoubleSpendAndBadSignatureRejected(t *testing.T) {
+	h := newHarness(t, 0, qlm.PubKey{})
+	alice, mallory := qlm.NewPrivKey(), qlm.NewPrivKey()
+	h.claim(5000, alice.PubKey())
+	mature(h)
+	ops, bal := h.outputsOf(alice.PubKey())
+	steal := Tx{RebateTo: mallory.PubKey(), Inputs: []Input{{Prev: ops[0]}},
+		Outputs: []Output{{Value: bal - 10, Key: mallory.PubKey()}}}
+	steal.Inputs[0].Sig = mallory.Sign(steal.ID())
+	if _, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), h.s.BTCHeight, []Tx{steal}}, h.ix, true); err == nil {
+		t.Fatal("accepted a forged signature")
+	}
+	pay := func(to qlm.PubKey) Tx {
+		tx := Tx{RebateTo: alice.PubKey(), Inputs: []Input{{Prev: ops[0]}}, Outputs: []Output{{Value: bal - 10, Key: to}}}
+		tx.Sign(alice, h.owner)
+		return tx
+	}
+	b := h.next(h.boot, pay(mallory.PubKey()), pay(qlm.NewPrivKey().PubKey()))
+	if len(b.Txs) != 1 {
+		t.Fatalf("double spend: %d txs included", len(b.Txs))
+	}
+	tooMuch := Tx{RebateTo: alice.PubKey(), Inputs: []Input{{Prev: ops[0]}}, Outputs: []Output{{Value: bal, Key: alice.PubKey()}}}
+	tooMuch.Sign(alice, h.owner)
+	if _, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), h.s.BTCHeight, []Tx{tooMuch}}, h.ix, true); err == nil {
+		t.Fatal("accepted a spend of an already-spent output")
+	}
+}

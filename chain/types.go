@@ -1,0 +1,257 @@
+// Package chain is Qualm's ledger: transactions, blocks, the UTXO set, decay,
+// the pot, fee rebates, the producer's remainder and proof-of-fee mints.
+package chain
+
+import (
+	"sort"
+
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
+
+	"github.com/nobodyallegedly/qualm/btc"
+	"github.com/nobodyallegedly/qualm/qlm"
+)
+
+// OutPoint names an output: the id of the transaction, mint or settlement
+// that created it, and its position.
+type OutPoint struct {
+	Tx    qlm.Hash `json:"tx"`
+	Index uint32   `json:"index"`
+}
+
+// OutKind distinguishes ordinary outputs from stake.
+type OutKind uint8
+
+const (
+	// Plain is an ordinary output.
+	Plain OutKind = 0
+	// Stake is an output its key has locked as validator stake. It decays
+	// like any other output.
+	Stake OutKind = 1
+)
+
+// Output is a value paid to a key. Its value is nominal at creation and
+// decays from the height at which it was created.
+type Output struct {
+	Value qlm.Amount `json:"value"`
+	Key   qlm.PubKey `json:"key"`
+	Kind  OutKind    `json:"kind,omitempty"`
+}
+
+// Input spends an output. Sig is the BIP-340 signature of the spent
+// output's key over the transaction id.
+type Input struct {
+	Prev OutPoint      `json:"prev"`
+	Sig  qlm.Signature `json:"sig"`
+}
+
+// Tx moves QLM. Its fee is the decayed value of its inputs at the height it
+// is included, minus its outputs. The fee is destroyed; part of it may be
+// rebated from the block's pot to RebateTo.
+type Tx struct {
+	Inputs   []Input    `json:"inputs"`
+	Outputs  []Output   `json:"outputs"`
+	RebateTo qlm.PubKey `json:"rebate_to"`
+	// Expiry, if non-zero, is the last height at which the transaction may be
+	// included. Decay lowers its fee by about 1e-7 of its inputs per block.
+	Expiry int64 `json:"expiry,omitempty"`
+}
+
+// ID is the transaction id. It commits to everything except signatures, and
+// it is the message every input signs.
+func (tx *Tx) ID() qlm.Hash {
+	var w qlm.Writer
+	w.U32(uint32(len(tx.Inputs)))
+	for _, in := range tx.Inputs {
+		w.Fixed(in.Prev.Tx[:])
+		w.U32(in.Prev.Index)
+	}
+	w.U32(uint32(len(tx.Outputs)))
+	for _, o := range tx.Outputs {
+		encodeOutput(&w, o)
+	}
+	w.Fixed(tx.RebateTo[:])
+	w.I64(tx.Expiry)
+	return qlm.TaggedHash("QLM/tx", w.B)
+}
+
+func encodeOutput(w *qlm.Writer, o Output) {
+	w.I64(int64(o.Value))
+	w.Fixed(o.Key[:])
+	w.U8(uint8(o.Kind))
+}
+
+// Sign signs every input whose spent output belongs to key.
+func (tx *Tx) Sign(key qlm.PrivKey, owner func(OutPoint) (qlm.PubKey, bool)) {
+	id := tx.ID()
+	pub := key.PubKey()
+	for i := range tx.Inputs {
+		if k, ok := owner(tx.Inputs[i].Prev); ok && k == pub {
+			tx.Inputs[i].Sig = key.Sign(id)
+		}
+	}
+}
+
+// Mint is the issuance of QLM against a fee paid on Bitcoin. The claimant's
+// output is index 0 of the mint's id; the founder's share, if any, index 1.
+type Mint struct {
+	Claim     btc.Found  `json:"claim"`
+	Reference int64      `json:"reference_rate"` // sat/kvB
+	Cap       qlm.Amount `json:"cap"`
+	Amount    qlm.Amount `json:"amount"`
+	Founder   qlm.Amount `json:"founder"`
+}
+
+// ID is the mint's id: a tagged hash of the Bitcoin txid, so each Bitcoin
+// transaction can be claimed once.
+func (m *Mint) ID() qlm.Hash { return MintID(m.Claim.Txid) }
+
+// MintID derives a mint id from a Bitcoin txid.
+func MintID(txid chainhash.Hash) qlm.Hash { return qlm.TaggedHash("QLM/mint/btc", txid[:]) }
+
+// SettlementID is the id of a block's settlement: its rebate outputs, in the
+// order of the transactions they belong to, then the producer's remainder.
+func SettlementID(height int64) qlm.Hash {
+	var w qlm.Writer
+	w.I64(height)
+	return qlm.TaggedHash("QLM/settlement", w.B)
+}
+
+// Vote is a validator's signature over a block header hash.
+type Vote struct {
+	Key qlm.PubKey    `json:"key"`
+	Sig qlm.Signature `json:"sig"`
+}
+
+// Header is printed in full in every block, including what the block's
+// producer was paid and what holding cost everyone else.
+type Header struct {
+	ChainID   string     `json:"chain_id"`
+	Height    int64      `json:"height"`
+	Prev      qlm.Hash   `json:"prev"`
+	Time      int64      `json:"time"`
+	BodyRoot  qlm.Hash   `json:"body_root"`
+	UTXORoot  qlm.Hash   `json:"utxo_root"`
+	BTCHeight int64      `json:"btc_height"` // Bitcoin claims processed through this height
+	Producer  qlm.PubKey `json:"producer"`
+
+	Pot       qlm.Amount `json:"pot"`       // value every output lost during this block
+	Rebates   qlm.Amount `json:"rebates"`   // paid from the pot to this block's transactions
+	Remainder qlm.Amount `json:"remainder"` // paid from the pot to the producer
+	Fees      qlm.Amount `json:"fees"`      // destroyed
+	Minted    qlm.Amount `json:"minted"`    // to claimants, against Bitcoin fees
+	Founder   qlm.Amount `json:"founder"`   // to the founder key
+	Supply    qlm.Amount `json:"supply"`    // QLM in existence after this block
+	Staked    qlm.Amount `json:"staked"`    // stake at the end of this block
+
+	FounderPPM uint32     `json:"founder_ppm"` // φ, in millionths, printed even when zero
+	FounderKey qlm.PubKey `json:"founder_key"`
+}
+
+// Hash is the block hash.
+func (h *Header) Hash() qlm.Hash {
+	var w qlm.Writer
+	w.Bytes([]byte(h.ChainID))
+	w.I64(h.Height)
+	w.Fixed(h.Prev[:])
+	w.I64(h.Time)
+	w.Fixed(h.BodyRoot[:])
+	w.Fixed(h.UTXORoot[:])
+	w.I64(h.BTCHeight)
+	w.Fixed(h.Producer[:])
+	for _, a := range []qlm.Amount{h.Pot, h.Rebates, h.Remainder, h.Fees, h.Minted, h.Founder, h.Supply, h.Staked} {
+		w.I64(int64(a))
+	}
+	w.U32(h.FounderPPM)
+	w.Fixed(h.FounderKey[:])
+	return qlm.TaggedHash("QLM/header", w.B)
+}
+
+// Block is a header, its body, and the votes that finalised it.
+type Block struct {
+	Header     Header   `json:"header"`
+	Txs        []Tx     `json:"txs"`
+	Mints      []Mint   `json:"mints"`
+	Settlement []Output `json:"settlement"`
+	Votes      []Vote   `json:"votes"`
+}
+
+// BodyRoot commits to the transactions (with signatures), mints and
+// settlement.
+func (b *Block) BodyRoot() qlm.Hash {
+	var w qlm.Writer
+	w.U32(uint32(len(b.Txs)))
+	for i := range b.Txs {
+		id := b.Txs[i].ID()
+		w.Fixed(id[:])
+		for _, in := range b.Txs[i].Inputs {
+			w.Fixed(in.Sig[:])
+		}
+	}
+	w.U32(uint32(len(b.Mints)))
+	for _, m := range b.Mints {
+		w.Fixed(m.Claim.Txid[:])
+		w.I64(m.Claim.BTCHeight)
+		w.I64(m.Claim.Fee)
+		w.I64(m.Claim.VSize)
+		w.Fixed(m.Claim.Key[:])
+		w.I64(m.Reference)
+		w.I64(int64(m.Cap))
+		w.I64(int64(m.Amount))
+		w.I64(int64(m.Founder))
+	}
+	w.U32(uint32(len(b.Settlement)))
+	for _, o := range b.Settlement {
+		encodeOutput(&w, o)
+	}
+	return qlm.TaggedHash("QLM/body", w.B)
+}
+
+// UTXO is an unspent output with the height it was created at.
+type UTXO struct {
+	Output
+	Height int64 `json:"height"`
+}
+
+// utxoRoot commits to the UTXO set, sorted by outpoint.
+func utxoRoot(set map[OutPoint]*UTXO) qlm.Hash {
+	ops := make([]OutPoint, 0, len(set))
+	for op := range set {
+		ops = append(ops, op)
+	}
+	sortOutPoints(ops)
+	var w qlm.Writer
+	for _, op := range ops {
+		u := set[op]
+		w.Fixed(op.Tx[:])
+		w.U32(op.Index)
+		encodeOutput(&w, u.Output)
+		w.I64(u.Height)
+	}
+	return qlm.TaggedHash("QLM/utxos", w.B)
+}
+
+func sortOutPoints(ops []OutPoint) {
+	sort.Slice(ops, func(i, j int) bool {
+		if c := compareHash(ops[i].Tx, ops[j].Tx); c != 0 {
+			return c < 0
+		}
+		return ops[i].Index < ops[j].Index
+	})
+}
+
+func compareHash(a, b qlm.Hash) int {
+	for i := range a {
+		if a[i] != b[i] {
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+// Sign adds key's vote for the block.
+func (b *Block) Sign(key qlm.PrivKey) {
+	b.Votes = append(b.Votes, Vote{key.PubKey(), key.Sign(b.Header.Hash())})
+}

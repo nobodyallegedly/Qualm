@@ -1,0 +1,179 @@
+package btc
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
+	"github.com/btcsuite/btcd/wire"
+
+	"github.com/nobodyallegedly/qualm/qlm"
+	"github.com/nobodyallegedly/qualm/store"
+)
+
+// Found is an in-transaction claim discovered in a scanned Bitcoin block.
+// Qualm blocks must mint every one of them: a validator that skips one
+// produces an invalid block.
+type Found struct {
+	Txid      chainhash.Hash `json:"txid"`
+	BTCHeight int64          `json:"btc_height"`
+	Fee       int64          `json:"fee"`
+	VSize     int64          `json:"vsize"`
+	Key       qlm.PubKey     `json:"key"`
+	Proof     ProvenTx       `json:"proof"`
+	Coinbase  ProvenTx       `json:"coinbase"`
+}
+
+// Scanned is what the index keeps for each Bitcoin block once it is buried
+// deep enough to be final for Qualm's purposes.
+type Scanned struct {
+	Height    int64        `json:"height"`
+	Header    qlm.HexBytes `json:"header"`
+	Median    int64        `json:"median"` // sat/kvB
+	HasMedian bool         `json:"has_median"`
+	Claims    []Found      `json:"claims,omitempty"`
+}
+
+// Index follows Bitcoin through a Source, scanning each block once it has
+// Depth confirmations, and remembers the headers, median fee rates and
+// in-transaction claims, so pruned blocks are never needed again.
+type Index struct {
+	src   Source
+	db    *store.DB
+	Depth int64 // confirmations required before a block is scanned
+	Start int64 // first height to scan
+
+	mu      sync.RWMutex
+	scanned map[int64]*Scanned
+	next    int64
+}
+
+const bucketBTC = "btc"
+
+// NewIndex creates an index that scans from start (which should be at least
+// ReferenceWindow blocks before the first height claims are read from).
+func NewIndex(src Source, db *store.DB, start, depth int64) (*Index, error) {
+	ix := &Index{src: src, db: db, Depth: depth, Start: start, scanned: map[int64]*Scanned{}, next: start}
+	err := db.Each(bucketBTC, func(_, v []byte) bool {
+		s := new(Scanned)
+		if json.Unmarshal(v, s) == nil {
+			ix.scanned[s.Height] = s
+			if s.Height >= ix.next {
+				ix.next = s.Height + 1
+			}
+		}
+		return true
+	})
+	return ix, err
+}
+
+// Final is the highest scanned height.
+func (ix *Index) Final() int64 {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.next - 1
+}
+
+// Sync scans every block that has reached Depth confirmations.
+func (ix *Index) Sync(ctx context.Context) error {
+	tip, err := ix.src.TipHeight(ctx)
+	if err != nil {
+		return err
+	}
+	for h := ix.Final() + 1; h <= tip-ix.Depth+1; h++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		b, err := ix.src.Block(ctx, h)
+		if err != nil {
+			return err
+		}
+		s, err := Scan(b)
+		if err != nil {
+			return fmt.Errorf("scan bitcoin block %d: %w", h, err)
+		}
+		if err := ix.db.Put(bucketBTC, store.HeightKey(h), s); err != nil {
+			return err
+		}
+		ix.mu.Lock()
+		ix.scanned[h] = s
+		ix.next = h + 1
+		ix.mu.Unlock()
+	}
+	return nil
+}
+
+// Scan extracts what Qualm needs from one block.
+func Scan(b *Block) (*Scanned, error) {
+	var hdr bytes.Buffer
+	if err := b.Header.Serialize(&hdr); err != nil {
+		return nil, err
+	}
+	s := &Scanned{Height: b.Height, Header: hdr.Bytes()}
+	var err error
+	s.Median, s.HasMedian, err = MedianFeeRate(b)
+	if err != nil {
+		return nil, err
+	}
+	var coinbase *ProvenTx
+	for i, tx := range b.Txs {
+		if i == 0 {
+			continue
+		}
+		key, ok := ClaimKey(tx)
+		if !ok || StrippedSize(tx) == 64 {
+			continue
+		}
+		fee, err := Fee(tx, b.PrevOutValues[i])
+		if err != nil {
+			return nil, err
+		}
+		if coinbase == nil {
+			cb := Prove(b, 0)
+			coinbase = &cb
+		}
+		s.Claims = append(s.Claims, Found{
+			Txid: tx.TxHash(), BTCHeight: b.Height, Fee: fee, VSize: VSize(tx), Key: key,
+			Proof: Prove(b, i), Coinbase: *coinbase,
+		})
+	}
+	return s, nil
+}
+
+// Get returns the scanned record for a height.
+func (ix *Index) Get(h int64) (*Scanned, bool) {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	s, ok := ix.scanned[h]
+	return s, ok
+}
+
+// HeaderAt implements HeaderSource for scanned (final) heights.
+func (ix *Index) HeaderAt(h int64) (wire.BlockHeader, error) {
+	var hdr wire.BlockHeader
+	s, ok := ix.Get(h)
+	if !ok {
+		return hdr, fmt.Errorf("bitcoin block %d is not final yet", h)
+	}
+	err := hdr.Deserialize(bytes.NewReader(s.Header))
+	return hdr, err
+}
+
+// ReferenceRate returns the reference fee rate (sat/kvB) for a transaction
+// confirmed at height h: the lower median of the median fee rates of the
+// ReferenceWindow blocks before h, skipping empty blocks. Heights before the
+// index's start are not available and are treated as absent.
+func (ix *Index) ReferenceRate(h int64) int64 {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	var meds []int64
+	for x := h - ReferenceWindow; x < h; x++ {
+		if s, ok := ix.scanned[x]; ok && s.HasMedian {
+			meds = append(meds, s.Median)
+		}
+	}
+	return ReferenceRate(meds)
+}
