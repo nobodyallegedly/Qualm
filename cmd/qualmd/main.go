@@ -4,6 +4,13 @@
 //
 //	qualmd -dev -datadir ./devnet -interval 5s
 //
+// A second devnet node following the first one's mock Bitcoin:
+//
+//	qualmd -datadir ./devnet2 -listen 127.0.0.1:7369 -genesis ./devnet/genesis.json \
+//	    -key ./v2.key -bitcoind http://127.0.0.1:7368/dev/bitcoind -peers http://127.0.0.1:7368 -interval 5s
+//
+// (start the first one with -peers http://127.0.0.1:7369 too).
+//
 // Against a real (pruned) bitcoind:
 //
 //	qualmd -datadir ./qualm -genesis genesis.json -key validator.key \
@@ -51,6 +58,7 @@ func main() {
 		history   = flag.String("history", "", "bitcoin history file named by the genesis (default: <datadir>/btc-history.bin)")
 		buildHist = flag.String("build-history", "", "write a bitcoin history file for heights [0, -build-history-to) from an unpruned bitcoind, print its SHA-256, and exit")
 		histTo    = flag.Int64("build-history-to", 0, "end height (exclusive) for -build-history: the genesis BTCStartHeight minus 2,016")
+		peersFlag = flag.String("peers", "", "comma-separated base URLs of other nodes, e.g. http://10.0.0.2:7368")
 	)
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -65,6 +73,11 @@ func main() {
 		*history = filepath.Join(*datadir, "btc-history.bin")
 	}
 	historyFile = *history
+	for _, p := range strings.Split(*peersFlag, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			peers = append(peers, p)
+		}
+	}
 	if err := run(log, *datadir, *listen, *dev, *interval, *genesis, *keyFile, *btcURL, *btcUser, *btcPass, *founderK, uint32(*founderPP)); err != nil {
 		log.Error("qualmd stopped", "err", err)
 		os.Exit(1)
@@ -160,7 +173,8 @@ func run(log *slog.Logger, datadir, listen string, dev bool, interval time.Durat
 		return err
 	}
 	defer db.Close()
-	n, err := node.New(node.Config{DB: db, HistoryFile: historyFile, Params: params, BTC: src, Key: key, Interval: interval, Log: log})
+	n, err := node.New(node.Config{DB: db, HistoryFile: historyFile, Params: params, BTC: src, Key: key, Interval: interval, Log: log,
+		Peers: peers, SignerState: filepath.Join(datadir, "signer-state.json")})
 	if err != nil {
 		return err
 	}
@@ -203,7 +217,10 @@ func run(log *slog.Logger, datadir, listen string, dev bool, interval time.Durat
 	return err
 }
 
-var historyFile string
+var (
+	historyFile string
+	peers       []string
+)
 
 func buildHistory(log *slog.Logger, out string, to int64, url, user, pass string) error {
 	if to <= 0 {

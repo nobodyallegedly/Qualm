@@ -1,5 +1,5 @@
 // Package node runs a Qualm validator: it follows Bitcoin, keeps the ledger,
-// holds a mempool and produces blocks when it is its turn.
+// holds a mempool, gossips with its peers and runs consensus.
 package node
 
 import (
@@ -10,12 +10,15 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 
 	"github.com/nobodyallegedly/qualm/btc"
 	"github.com/nobodyallegedly/qualm/chain"
+	"github.com/nobodyallegedly/qualm/consensus"
+	"github.com/nobodyallegedly/qualm/p2p"
 	"github.com/nobodyallegedly/qualm/qlm"
 	"github.com/nobodyallegedly/qualm/store"
 )
@@ -34,6 +37,13 @@ type Config struct {
 	Key         *qlm.PrivKey  // nil for a node that only follows
 	Interval    time.Duration // block interval; Params.BlockSeconds unless overridden for a devnet
 	Log         *slog.Logger
+	// Peers are other nodes' base URLs, for gossip and block sync.
+	Peers []string
+	// Consensus overrides the engine timing derived from Interval.
+	Consensus *consensus.Config
+	// SignerState is where the validator remembers what it signed, so that a
+	// restart cannot make it equivocate. Empty keeps it in memory only.
+	SignerState string
 }
 
 // TxLocation says where a transaction was included.
@@ -57,6 +67,10 @@ type Node struct {
 	claims  map[btc.InputRef]*pendingClaim
 	seq     uint64
 	notify  []chan *chain.Block
+
+	net     *p2p.Net
+	engine  atomic.Pointer[consensus.Engine]
+	syncing sync.Mutex
 }
 
 type pendingClaim struct {
@@ -116,6 +130,7 @@ func New(cfg Config) (*Node, error) {
 		n.state = ns
 		n.indexBlock(&b)
 	}
+	n.net = p2p.New(cfg.Peers, n.receive, cfg.Log)
 	n.log.Info("ledger loaded", "height", n.state.Height, "supply", n.state.Supply.String(), "btc_height", n.state.BTCHeight)
 	return n, nil
 }
@@ -191,56 +206,72 @@ func (n *Node) Claim(txid chainhash.Hash) (chain.ClaimRecord, bool) {
 	return r, ok
 }
 
-// Submit validates a transaction and adds it to the mempool.
+// Submit validates a transaction, adds it to the mempool and gossips it.
 func (n *Node) Submit(tx chain.Tx) (qlm.Hash, qlm.Amount, error) {
+	id, fee, added, err := n.submit(tx)
+	if added {
+		n.net.Broadcast(p2p.Envelope{Tx: &tx})
+	}
+	return id, fee, err
+}
+
+func (n *Node) submit(tx chain.Tx) (qlm.Hash, qlm.Amount, bool, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	id := tx.ID()
 	if _, ok := n.mempool[id]; ok {
-		return id, n.mempool[id].fee, nil
+		return id, n.mempool[id].fee, false, nil
 	}
 	if _, ok := n.txIndex[id]; ok {
-		return id, 0, errors.New("already included")
+		return id, 0, false, errors.New("already included")
 	}
 	fee, err := n.state.CheckTx(&tx)
 	if err != nil {
-		return id, 0, err
+		return id, 0, false, err
 	}
 	if fee < MinRelayFee {
-		return id, fee, fmt.Errorf("fee %s is below this node's minimum of %s", fee, MinRelayFee)
+		return id, fee, false, fmt.Errorf("fee %s is below this node's minimum of %s", fee, MinRelayFee)
 	}
 	for _, p := range n.mempool {
 		for _, a := range p.tx.Inputs {
 			for _, b := range tx.Inputs {
 				if a.Prev == b.Prev {
-					return id, 0, errors.New("conflicts with a pending transaction")
+					return id, 0, false, errors.New("conflicts with a pending transaction")
 				}
 			}
 		}
 	}
 	n.seq++
 	n.mempool[id] = &pending{tx, n.seq, fee}
-	return id, fee, nil
+	return id, fee, true, nil
 }
 
-// SubmitClaim validates an after-the-fact claim and queues it for the next
-// block. It returns what the claim would mint.
+// SubmitClaim validates an after-the-fact claim, queues it for the next
+// block and gossips it. It returns what the claim would mint.
 func (n *Node) SubmitClaim(c btc.InputClaim) (*chain.InputMint, error) {
+	m, added, err := n.submitClaim(c)
+	if added {
+		n.net.Broadcast(p2p.Envelope{Claim: &c})
+	}
+	return m, err
+}
+
+func (n *Node) submitClaim(c btc.InputClaim) (*chain.InputMint, bool, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	m, err := n.state.CheckClaim(&c, n.ix)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if p, ok := n.claims[m.Ref]; ok {
 		if p.c.Key != c.Key {
-			return nil, errors.New("another claim on this input is already pending")
+			return nil, false, errors.New("another claim on this input is already pending")
 		}
-		return &p.mint, nil
+		return &p.mint, false, nil
 	}
 	n.seq++
 	n.claims[m.Ref] = &pendingClaim{c, n.seq, *m}
-	return m, nil
+	return m, true, nil
 }
 
 // PendingClaim returns a queued claim's expected mint.
@@ -291,23 +322,45 @@ func (n *Node) Subscribe() <-chan *chain.Block {
 	return c
 }
 
-// Run follows Bitcoin and produces blocks until ctx ends.
+// Run follows Bitcoin and the peers, and takes part in consensus (or only
+// follows it, without a key) until ctx ends.
 func (n *Node) Run(ctx context.Context) error {
-	t := time.NewTicker(n.cfg.Interval)
-	defer t.Stop()
+	cc := ConsensusConfig(n.cfg.Interval)
+	if n.cfg.Consensus != nil {
+		cc = *n.cfg.Consensus
+	}
+	var signer consensus.Signer
+	if n.cfg.Key != nil {
+		ks, err := consensus.NewKeySigner(n.cfg.Params.ChainID, *n.cfg.Key, n.cfg.SignerState)
+		if err != nil {
+			return err
+		}
+		signer = ks
+	}
+	if err := n.ix.Sync(ctx); err != nil && ctx.Err() == nil {
+		n.log.Warn("bitcoin sync failed", "err", err)
+	}
+	go n.net.Run(ctx)
+	n.syncPeers(ctx)
+	eng := consensus.New(cc, backend{n}, signer, n.log)
+	n.engine.Store(eng)
+	eng.Start()
+	defer eng.Stop()
+
+	btcTick := time.NewTicker(min(10*time.Second, max(time.Second, n.cfg.Interval)))
+	defer btcTick.Stop()
+	peerTick := time.NewTicker(15 * time.Second)
+	defer peerTick.Stop()
 	for {
-		if err := n.ix.Sync(ctx); err != nil && ctx.Err() == nil {
-			n.log.Warn("bitcoin sync failed", "err", err)
-		}
-		if n.cfg.Key != nil {
-			if _, err := n.Produce(time.Now()); err != nil && !errors.Is(err, ErrNotOurTurn) {
-				n.log.Error("block production failed", "err", err)
-			}
-		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-t.C:
+		case <-btcTick.C:
+			if err := n.ix.Sync(ctx); err != nil && ctx.Err() == nil {
+				n.log.Warn("bitcoin sync failed", "err", err)
+			}
+		case <-peerTick.C:
+			n.syncPeers(ctx)
 		}
 	}
 }
@@ -315,7 +368,9 @@ func (n *Node) Run(ctx context.Context) error {
 // ErrNotOurTurn means another validator proposes the next block.
 var ErrNotOurTurn = errors.New("not this validator's turn")
 
-// Produce builds, signs and applies the next block if it is our turn.
+// Produce builds, signs and applies the next block on its own, without
+// consensus, if this validator is the round-0 proposer and holds every vote
+// that counts (a lone validator). Tests and tools use it; Run does not.
 func (n *Node) Produce(now time.Time) (*chain.Block, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -323,29 +378,9 @@ func (n *Node) Produce(now time.Time) (*chain.Block, error) {
 	if n.cfg.Key == nil || s.Proposer() != n.cfg.Key.PubKey() {
 		return nil, ErrNotOurTurn
 	}
-	ps := make([]*pending, 0, len(n.mempool))
-	for _, p := range n.mempool {
-		ps = append(ps, p)
-	}
-	sort.Slice(ps, func(i, j int) bool { return ps[i].seq < ps[j].seq })
-	txs := make([]chain.Tx, len(ps))
-	for i, p := range ps {
-		txs[i] = p.tx
-	}
-	cs := make([]*pendingClaim, 0, len(n.claims))
-	for _, c := range n.claims {
-		cs = append(cs, c)
-	}
-	sort.Slice(cs, func(i, j int) bool { return cs[i].seq < cs[j].seq })
-	claims := make([]btc.InputClaim, len(cs))
-	for i, c := range cs {
-		claims[i] = c.c
-	}
+	txs, claims := n.queuedLocked()
 	ts := max(now.Unix(), s.Time+1)
-	target := min(n.ix.Final(), s.BTCHeight+s.Params.MaxBTCBlocksPerBlock)
-	if target < s.BTCHeight {
-		target = s.BTCHeight
-	}
+	target := max(s.BTCHeight, min(n.ix.Final(), s.BTCHeight+s.Params.MaxBTCBlocksPerBlock))
 	b, _, err := s.Build(chain.Proposal{Time: ts, Producer: n.cfg.Key.PubKey(), BTCHeight: target, Txs: txs, Claims: claims}, n.ix, false)
 	if err != nil {
 		return nil, err
@@ -355,8 +390,13 @@ func (n *Node) Produce(now time.Time) (*chain.Block, error) {
 	if err != nil {
 		return nil, fmt.Errorf("own block failed validation: %w", err)
 	}
+	return b, n.commitLocked(b, ns)
+}
+
+// commitLocked persists a block that has been applied, giving ns.
+func (n *Node) commitLocked(b *chain.Block, ns *chain.State) error {
 	if err := n.cfg.DB.Put(bucketBlocks, store.HeightKey(b.Header.Height), b); err != nil {
-		return nil, err
+		return err
 	}
 	n.state = ns
 	n.indexBlock(b)
@@ -376,7 +416,8 @@ func (n *Node) Produce(now time.Time) (*chain.Block, error) {
 		}
 	}
 	h := b.Header
-	n.log.Info("block", "height", h.Height, "txs", len(b.Txs), "mints", len(b.Mints)+len(b.InputMints),
+	n.log.Info("block", "height", h.Height, "round", h.Round, "producer", h.Producer.Address(), "votes", len(b.Votes),
+		"txs", len(b.Txs), "mints", len(b.Mints)+len(b.InputMints),
 		"pot", h.Pot.String(), "rebates", h.Rebates.String(), "remainder", h.Remainder.String(),
 		"fees_destroyed", h.Fees.String(), "minted", h.Minted.String(), "supply", h.Supply.String(), "btc", h.BTCHeight)
 	for _, c := range n.notify {
@@ -385,7 +426,7 @@ func (n *Node) Produce(now time.Time) (*chain.Block, error) {
 		default:
 		}
 	}
-	return b, nil
+	return nil
 }
 
 // GenesisJSON renders the parameters as a genesis file.

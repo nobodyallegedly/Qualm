@@ -27,12 +27,36 @@ Bitcoin fee with an `OP_RETURN "QLM" <key>` output and buries it 100 blocks
 deep. The mint is capped at the transaction's size times the going rate, so a
 small, overpaying transaction mints little; `-vbytes` makes it bigger.
 
+## A devnet with several validators
+
+A second node can follow the first one's mock Bitcoin through a
+bitcoind-compatible endpoint the devnet serves at `/dev/bitcoind`:
+
+```sh
+./qualmd -dev -datadir devA -interval 2s -peers http://127.0.0.1:7369
+./qlm keygen -o v2.key
+./qualmd -datadir devB -listen 127.0.0.1:7369 -genesis devA/genesis.json -key v2.key \
+  -bitcoind http://127.0.0.1:7368/dev/bitcoind -peers http://127.0.0.1:7368 -interval 2s
+./qlm dev-claim -to $(./qlm address -key v2.key) -fee 50000
+QUALM_NODE=http://127.0.0.1:7369 ./qlm stake -key v2.key -amount <its balance>
+```
+
+Once the stake is in a block, the bootstrap key stops counting and the
+staker produces; the first node follows. Add more the same way.
+
 ## Against Bitcoin
 
 ```sh
 ./qualmd -datadir qualm -genesis genesis.json -key validator.key \
-  -bitcoind http://127.0.0.1:8332 -bitcoind-user qualm   # password in QUALM_BITCOIND_PASS
+  -bitcoind http://127.0.0.1:8332 -bitcoind-user qualm \  # password in QUALM_BITCOIND_PASS
+  -listen 0.0.0.0:7368 -peers http://peer1:7368,http://peer2:7368
 ```
+
+Peers gossip over the same HTTP port (`POST /p2p/msg`) and serve committed
+blocks for catch-up (`GET /p2p/blocks/{height}`). The validator remembers
+what it signed in `signer-state.json` in the data directory, so a restart
+cannot make it sign twice and get slashed; never copy a data directory to a
+second machine with the same key.
 
 Validators need their own bitcoind, v25 or later (for `getblock` verbosity 3,
 which reads input values from undo data). It may be pruned. Qualm reads each
@@ -53,7 +77,9 @@ To claim a real transaction's fee, add the output printed by
 | `decay` | The decay rule in exact integer arithmetic |
 | `btc` | Fees, median fee rates, the reference rate and cap, claim outputs, Merkle proofs, the Bitcoin index, the bitcoind adapter and the mock chain |
 | `chain` | Transactions, blocks, the UTXO set, the pot, rebates, remainder, mints, proposer selection and votes |
-| `node` | Ledger replay, mempool, block production |
+| `consensus` | Tendermint-style rounds (propose, prevote, precommit, locks), inclusion lists, equivocation evidence, the double-sign guard |
+| `p2p` | Gossip between nodes over HTTP |
+| `node` | Ledger replay, mempool, Bitcoin and peer sync, the consensus backend |
 | `api` | HTTP JSON API |
 | `cmd/qualmd`, `cmd/qlm` | The node and a command-line wallet |
 
@@ -117,9 +143,26 @@ To claim a real transaction's fee, add the output printed by
 * **Validation.** A validator rebuilds each block from its proposal (time,
   producer, Bitcoin height, transactions) and requires an identical header
   and body, then requires votes from more than two thirds of stake.
-* **Proposers.** Stake-weighted, seeded by the parent hash. While nothing is
-  staked, the genesis `bootstrap` key produces. Stake is an output of kind
-  `stake`, and it decays like any other.
+* **Proposers.** Stake-weighted, seeded by the parent hash, the height and
+  the round. While nothing is staked, the genesis `bootstrap` key produces.
+  Stake is an output of kind `stake`, and it decays like any other.
+* **Consensus.** Tendermint: each height runs rounds of propose, prevote and
+  precommit; a block commits with precommits from more than two thirds of
+  stake, and those precommits travel in the block. A validator that prevotes
+  or precommits a block locks on it. Safety holds while less than a third of
+  stake is faulty; the chain halts rather than forks when more is offline.
+* **Inclusion lists (after EIP-7805).** At each height the 16 largest stakes
+  each publish a signed list of up to 16 pending transactions. Validators
+  prevote nil on a proposal that leaves out a listed transaction which would
+  still be valid after it, unless the block is full. A proposer cannot
+  censor a transaction that any committee member has seen.
+* **Unbonding.** Stake can only become stake or an `unbonding` output with
+  `until` at least 20,160 blocks (two weeks) ahead, spendable after that.
+  Slashing reaches it until then.
+* **Slashing.** Two signed votes from one key for different blocks at the
+  same height, round and step are evidence. Any proposer includes it; the
+  offender's stake and unbonding outputs are destroyed (`slashed` in the
+  supply), once per offence.
 
 ## API
 
@@ -143,6 +186,8 @@ All amounts are integer pangs (1 QLM = 100,000,000 pangs). CORS is open.
 | `GET /v1/bitcoin` | Final and processed Bitcoin heights, current reference rate |
 | `GET /v1/events` | Server-sent events, one per block |
 | `POST /dev/bitcoin/pay`, `/mine`, `/fund`, `/spend`, `/prove` | Devnet only: pay fees, mine, fund a script, spend it, and assemble an unsigned claim |
+| `POST /dev/bitcoind` | Devnet only: bitcoind JSON-RPC for the mock chain, for other nodes' `-bitcoind` |
+| `POST /p2p/msg`, `GET /p2p/blocks/{height}` | Between nodes: gossip and catch-up |
 
 A transaction's id is the BIP-340 tagged hash `QLM/tx` of its canonical
 encoding without signatures (see `chain.Tx.ID`), and each input signs that id
@@ -160,9 +205,9 @@ inputs per block of delay, so wallets leave a margin and may set `expiry`.
   a light client can check that the transaction exists and names the key. It
   cannot check the fee without the parents, which a pruned node may no longer
   have. Validators check fees from their own Bitcoin index.
-* **Several validators.** Block gossip, vote collection, inclusion lists
-  (after EIP-7805), unbonding and slashing. The rules for votes and
-  stake-weighted proposers are in place; the networking is not.
+* **Peer discovery and authenticated transport.** Peers are a static list,
+  over plain HTTP. Every consensus message is signed, so a peer can drop or
+  delay messages but not forge them; put a TLS proxy in front for privacy.
 * **Scruple.** Its column reads zero until Scruple specifies its fees.
 
 ## Tests
@@ -176,4 +221,9 @@ share, rebates and destroyed fees, wash trading losing at least half its fee,
 dust removal, stake taking over from the bootstrap key, forged signatures,
 double spends, tampered blocks (skipped claims, inflated settlement, missing
 or foreign votes), Merkle proofs and the 64-byte-transaction defence, BIP-322 against the BIP's own vectors, after-the-fact claims (pro-rata shares, wrong signer, changed key, missing or repeated parents, depth, OP_RETURN precedence, each input once), the history file, median
-fee rates by vbytes, and an end-to-end devnet through the API with a restart.
+fee rates by vbytes, an end-to-end devnet through the API with a restart,
+consensus with four in-process validators (agreement, one down, two down
+halts, an equivocator slashed, inclusion lists forcing a censored
+transaction in), unbonding, and five nodes over HTTP that claim, stake
+through gossip, take over from the bootstrap key, lose one validator and
+then catch it up after a restart.

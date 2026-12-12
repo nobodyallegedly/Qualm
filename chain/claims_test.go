@@ -89,7 +89,7 @@ func TestAfterTheFactClaimsSplitTheFeeByInputValue(t *testing.T) {
 		t.Fatalf("bob has %d", bal)
 	}
 	// Each input once.
-	if _, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), h.s.BTCHeight, nil, []btc.InputClaim{ca}}, h.ix, true); err == nil {
+	if _, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: h.boot.PubKey(), BTCHeight: h.s.BTCHeight, Claims: []btc.InputClaim{ca}}, h.ix, true); err == nil {
 		t.Fatal("an input was claimed twice")
 	}
 }
@@ -105,7 +105,7 @@ func TestClaimsMustBeSignedByTheInputsOwner(t *testing.T) {
 	thief := qlm.NewPrivKey().PubKey()
 	try := func(c btc.InputClaim, why string) {
 		t.Helper()
-		if _, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), h.s.BTCHeight, nil, []btc.InputClaim{c}}, h.ix, true); err == nil {
+		if _, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: h.boot.PubKey(), BTCHeight: h.s.BTCHeight, Claims: []btc.InputClaim{c}}, h.ix, true); err == nil {
 			t.Fatalf("accepted %s", why)
 		}
 	}
