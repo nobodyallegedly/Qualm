@@ -68,6 +68,104 @@ func (m *Mock) Block(_ context.Context, h int64) (*Block, error) {
 	return m.blocks[h], nil
 }
 
+// Header implements Source.
+func (m *Mock) Header(ctx context.Context, h int64) (wire.BlockHeader, error) {
+	b, err := m.Block(ctx, h)
+	if err != nil {
+		return wire.BlockHeader{}, err
+	}
+	return b.Header, nil
+}
+
+// Fund queues a transaction paying value to script and returns the outpoint.
+func (m *Mock) Fund(script []byte, value int64) (wire.OutPoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, err := m.pay(1000, nil, 0)
+	if err != nil {
+		return wire.OutPoint{}, err
+	}
+	t := &m.mempool[len(m.mempool)-1]
+	change := t.tx.TxOut[len(t.tx.TxOut)-1]
+	if change.Value < value+1000 {
+		return wire.OutPoint{}, fmt.Errorf("mock bitcoin: no coin large enough to fund %d sats", value)
+	}
+	change.Value -= value
+	t.tx.AddTxOut(wire.NewTxOut(value, script))
+	id = t.tx.TxHash()
+	return *wire.NewOutPoint(&id, uint32(len(t.tx.TxOut)-1)), nil
+}
+
+// SpendFrom queues a transaction spending the given mined outputs, paying
+// fee and returning the rest to a throwaway script.
+func (m *Mock) SpendFrom(ops []wire.OutPoint, fee int64) (chainhash.Hash, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tx := wire.NewMsgTx(2)
+	var prev []int64
+	var in int64
+	for _, op := range ops {
+		found := -1
+		for i, c := range m.coins {
+			if c.op == op {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			return chainhash.Hash{}, fmt.Errorf("mock bitcoin: %v is not a mined, unspent output", op)
+		}
+		c := m.coins[found]
+		m.coins = append(m.coins[:found], m.coins[found+1:]...)
+		tx.AddTxIn(wire.NewTxIn(&c.op, nil, [][]byte{make([]byte, 64)}))
+		prev = append(prev, c.value)
+		in += c.value
+	}
+	tx.AddTxOut(wire.NewTxOut(in-fee, mockPayScript))
+	m.mempool = append(m.mempool, mockTx{tx, prev})
+	return tx.TxHash(), nil
+}
+
+// Locate finds a mined transaction.
+func (m *Mock) Locate(txid chainhash.Hash) (*Block, int, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, b := range m.blocks {
+		for i, tx := range b.Txs {
+			if tx.TxHash() == txid {
+				return b, i, true
+			}
+		}
+	}
+	return nil, 0, false
+}
+
+// ProveInput assembles an unsigned InputClaim for a mined transaction from
+// the mock chain: the transaction, its parents, and coinbase proofs.
+func (m *Mock) ProveInput(txid chainhash.Hash, input uint32, key qlm.PubKey) (*InputClaim, []byte, error) {
+	b, i, ok := m.Locate(txid)
+	if !ok {
+		return nil, nil, fmt.Errorf("mock bitcoin: %s not mined", txid)
+	}
+	c := &InputClaim{Tx: Prove(b, i), Coinbase: Prove(b, 0), Input: input, Key: key}
+	seen := map[chainhash.Hash]bool{}
+	var challenge []byte
+	for j, in := range b.Txs[i].TxIn {
+		pb, pi, ok := m.Locate(in.PreviousOutPoint.Hash)
+		if !ok {
+			return nil, nil, fmt.Errorf("mock bitcoin: parent %s not mined", in.PreviousOutPoint.Hash)
+		}
+		if uint32(j) == input {
+			challenge = pb.Txs[pi].TxOut[in.PreviousOutPoint.Index].PkScript
+		}
+		if !seen[in.PreviousOutPoint.Hash] {
+			seen[in.PreviousOutPoint.Hash] = true
+			c.Parents = append(c.Parents, ParentProof{Prove(pb, pi), Prove(pb, 0)})
+		}
+	}
+	return c, challenge, nil
+}
+
 // Pay queues a transaction paying fee sats. If claim is non-nil, it carries
 // an OP_RETURN "QLM" <key> output. It returns the txid.
 func (m *Mock) Pay(fee int64, claim *qlm.PubKey) (chainhash.Hash, error) {

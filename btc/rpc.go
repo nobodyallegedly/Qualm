@@ -126,6 +126,24 @@ func (r *RPCSource) Block(ctx context.Context, height int64) (*Block, error) {
 	return b, nil
 }
 
+// Header implements Source. Pruned nodes keep every header.
+func (r *RPCSource) Header(ctx context.Context, height int64) (wire.BlockHeader, error) {
+	var hdr wire.BlockHeader
+	var hash, raw string
+	if err := r.call(ctx, "getblockhash", &hash, height); err != nil {
+		return hdr, err
+	}
+	if err := r.call(ctx, "getblockheader", &raw, hash, false); err != nil {
+		return hdr, err
+	}
+	b, err := hex.DecodeString(raw)
+	if err != nil {
+		return hdr, err
+	}
+	err = hdr.Deserialize(bytes.NewReader(b))
+	return hdr, err
+}
+
 // ParseBTC parses a decimal BTC amount exactly into sats.
 func ParseBTC(s string) (int64, error) {
 	whole, frac, _ := strings.Cut(s, ".")

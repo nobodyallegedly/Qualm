@@ -28,6 +28,8 @@ const usage = `qlm: a command-line wallet for Qualm
   qlm send -key file -to addr -amount QLM [-fee QLM] [-stake]
   qlm stake -key file -amount QLM       lock QLM as validator stake
   qlm claim <bitcoin txid>              status of a proof-of-fee claim
+  qlm claim-message -txid t -input n -to addr   the text to sign (BIP-322) to claim an input's share
+  qlm submit-claim <claim.json>         submit a signed after-the-fact claim
   qlm status | supply | validators      node information
   qlm dev-claim -to addr -fee sats [-vbytes n]  devnet: pay a mock Bitcoin fee naming addr, and bury it
 
@@ -61,6 +63,10 @@ func main() {
 		err = send(args, true)
 	case "claim":
 		err = getPrint(args, "/v1/claims/")
+	case "claim-message":
+		err = claimMessage(args)
+	case "submit-claim":
+		err = submitClaim(args)
 	case "status", "supply", "validators":
 		err = getPrint(nil, "/v1/"+cmd)
 	case "dev-claim":
@@ -331,4 +337,38 @@ func decode(resp *http.Response, out any) error {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return json.Unmarshal(data, out)
+}
+
+func claimMessage(args []string) error {
+	fs := flags("claim-message")
+	txid := fs.String("txid", "", "bitcoin txid")
+	input := fs.Uint("input", 0, "input index")
+	to := fs.String("to", "", "address to mint to")
+	fs.Parse(args)
+	var res struct {
+		Message string `json:"message"`
+	}
+	if err := get(fmt.Sprintf("/v1/claim-message?txid=%s&input=%d&to=%s", *txid, *input, *to), &res); err != nil {
+		return err
+	}
+	fmt.Println(res.Message)
+	return nil
+}
+
+func submitClaim(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: qlm submit-claim <claim.json>")
+	}
+	data, err := os.ReadFile(args[0])
+	if err != nil {
+		return err
+	}
+	var v json.RawMessage
+	if err := post("/v1/claims", json.RawMessage(data), &v); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	_ = json.Indent(&buf, v, "", "  ")
+	fmt.Println(buf.String())
+	return nil
 }

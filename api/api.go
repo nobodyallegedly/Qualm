@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
+	"github.com/btcsuite/btcd/wire"
 
 	"github.com/nobodyallegedly/qualm/btc"
 	"github.com/nobodyallegedly/qualm/chain"
@@ -44,11 +45,16 @@ func New(n *node.Node, dev *btc.Mock) *Server {
 	s.mux.HandleFunc("GET /v1/addresses/{addr}", s.address)
 	s.mux.HandleFunc("GET /v1/validators", s.validators)
 	s.mux.HandleFunc("GET /v1/claims/{txid}", s.claim)
+	s.mux.HandleFunc("POST /v1/claims", s.submitClaim)
+	s.mux.HandleFunc("GET /v1/claim-message", s.claimMessage)
 	s.mux.HandleFunc("GET /v1/bitcoin", s.bitcoin)
 	s.mux.HandleFunc("GET /v1/events", s.events)
 	if dev != nil {
 		s.mux.HandleFunc("POST /dev/bitcoin/pay", s.devPay)
 		s.mux.HandleFunc("POST /dev/bitcoin/mine", s.devMine)
+		s.mux.HandleFunc("POST /dev/bitcoin/fund", s.devFund)
+		s.mux.HandleFunc("POST /dev/bitcoin/spend", s.devSpend)
+		s.mux.HandleFunc("POST /dev/bitcoin/prove", s.devProve)
 	}
 	return s
 }
@@ -326,6 +332,11 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	inputs := s.n.InputClaims(*txid)
+	if len(inputs) > 0 {
+		writeJSON(w, 200, map[string]any{"status": "inputs", "inputs": inputs})
+		return
+	}
 	if f, ok := s.n.Index().FindClaim(*txid); ok {
 		writeJSON(w, 200, map[string]any{"status": "queued", "claim": f,
 			"note": "found in a final Bitcoin block; it will be minted when Qualm passes that height"})
@@ -334,6 +345,42 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	tip := s.n.Index().Final()
 	writeJSON(w, 404, map[string]any{"status": "unknown", "btc_final": tip, "btc_processed": st.BTCHeight,
 		"note": fmt.Sprintf("no in-transaction claim with this txid in Bitcoin blocks up to %d; claims mint after %d confirmations", tip, st.Params.ClaimDepth)})
+}
+
+// submitClaim queues an after-the-fact claim on one input.
+func (s *Server) submitClaim(w http.ResponseWriter, r *http.Request) {
+	var c btc.InputClaim
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*btc.MaxClaimBytes)).Decode(&c); err != nil {
+		writeErr(w, 400, fmt.Errorf("decode claim: %w", err))
+		return
+	}
+	m, err := s.n.SubmitClaim(c)
+	if err != nil {
+		writeErr(w, 422, err)
+		return
+	}
+	writeJSON(w, 202, map[string]any{"status": "pending", "mint": m})
+}
+
+// claimMessage returns the exact text an input's owner signs with BIP-322.
+func (s *Server) claimMessage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	txid, err := chainhash.NewHashFromStr(q.Get("txid"))
+	if err != nil {
+		writeErr(w, 400, errors.New("txid is required"))
+		return
+	}
+	in, err := strconv.ParseUint(q.Get("input"), 10, 32)
+	if err != nil {
+		writeErr(w, 400, errors.New("input must be an input index"))
+		return
+	}
+	k, err := qlm.ParsePubKey(q.Get("to"))
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"message": string(btc.ClaimMessage(*txid, uint32(in), k))})
 }
 
 func (s *Server) bitcoin(w http.ResponseWriter, _ *http.Request) {
@@ -417,4 +464,89 @@ func (s *Server) devMine(w http.ResponseWriter, r *http.Request) {
 	}
 	s.dev.Mine(req.Blocks)
 	writeJSON(w, 200, map[string]any{"mined": req.Blocks})
+}
+
+// devFund pays a mock Bitcoin output to a script, so a devnet can fund keys
+// that later sign BIP-322 claims.
+func (s *Server) devFund(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Script qlm.HexBytes `json:"script"`
+		Value  int64        `json:"value_sats"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Script) == 0 || req.Value <= 0 {
+		writeErr(w, 400, errors.New("script and value_sats are required"))
+		return
+	}
+	op, err := s.dev.Fund(req.Script, req.Value)
+	if err != nil {
+		writeErr(w, 422, err)
+		return
+	}
+	s.dev.Mine(1)
+	writeJSON(w, 200, map[string]any{"txid": op.Hash.String(), "vout": op.Index})
+}
+
+// devSpend spends mock outputs in one transaction paying fee_sats, and buries it.
+func (s *Server) devSpend(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Inputs []struct {
+			Txid string `json:"txid"`
+			Vout uint32 `json:"vout"`
+		} `json:"inputs"`
+		Fee  int64 `json:"fee_sats"`
+		Mine int   `json:"mine"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Inputs) == 0 {
+		writeErr(w, 400, errors.New("inputs are required"))
+		return
+	}
+	var ops []wire.OutPoint
+	for _, in := range req.Inputs {
+		h, err := chainhash.NewHashFromStr(in.Txid)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		ops = append(ops, *wire.NewOutPoint(h, in.Vout))
+	}
+	id, err := s.dev.SpendFrom(ops, req.Fee)
+	if err != nil {
+		writeErr(w, 422, err)
+		return
+	}
+	if req.Mine > 0 {
+		s.dev.Mine(min(req.Mine, 10_000))
+	}
+	writeJSON(w, 200, map[string]any{"txid": id.String()})
+}
+
+// devProve assembles an unsigned after-the-fact claim from the mock chain,
+// with the output script the signer must prove, as a claim tool would from
+// a Bitcoin data service.
+func (s *Server) devProve(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Txid  string `json:"txid"`
+		Input uint32 `json:"input"`
+		To    string `json:"to"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	h, err := chainhash.NewHashFromStr(req.Txid)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	k, err := qlm.ParsePubKey(req.To)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	c, challenge, err := s.dev.ProveInput(*h, req.Input, k)
+	if err != nil {
+		writeErr(w, 422, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"claim": c, "script": qlm.HexBytes(challenge), "message": string(btc.ClaimMessage(*h, req.Input, k))})
 }

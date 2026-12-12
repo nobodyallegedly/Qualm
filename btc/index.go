@@ -35,6 +35,7 @@ type Found struct {
 type Scanned struct {
 	Height    int64        `json:"height"`
 	Header    qlm.HexBytes `json:"header"`
+	Weight    int64        `json:"weight"`
 	Median    int64        `json:"median"` // sat/kvB
 	HasMedian bool         `json:"has_median"`
 	Claims    []Found      `json:"claims,omitempty"`
@@ -53,6 +54,11 @@ type Index struct {
 	scanned map[int64]*Scanned
 	claims  map[chainhash.Hash]int64 // in-transaction claims by txid
 	next    int64
+
+	// History covers the heights before Start, for claims on old
+	// transactions; nil if none was loaded.
+	History *History
+	headers map[int64]wire.BlockHeader // cached headers before Start
 }
 
 const bucketBTC = "btc"
@@ -60,7 +66,8 @@ const bucketBTC = "btc"
 // NewIndex creates an index that scans from start (which should be at least
 // ReferenceWindow blocks before the first height claims are read from).
 func NewIndex(src Source, db *store.DB, start, depth int64) (*Index, error) {
-	ix := &Index{src: src, db: db, Depth: depth, Start: start, scanned: map[int64]*Scanned{}, claims: map[chainhash.Hash]int64{}, next: start}
+	ix := &Index{src: src, db: db, Depth: depth, Start: start, scanned: map[int64]*Scanned{}, claims: map[chainhash.Hash]int64{}, next: start,
+		headers: map[int64]wire.BlockHeader{}}
 	err := db.Each(bucketBTC, func(_, v []byte) bool {
 		s := new(Scanned)
 		if json.Unmarshal(v, s) == nil {
@@ -116,13 +123,13 @@ func Scan(b *Block) (*Scanned, error) {
 	if err := b.Header.Serialize(&hdr); err != nil {
 		return nil, err
 	}
-	s := &Scanned{Height: b.Height, Header: hdr.Bytes()}
+	s := &Scanned{Height: b.Height, Header: hdr.Bytes(), Weight: BlockWeight(b)}
 	var err error
 	s.Median, s.HasMedian, err = MedianFeeRate(b)
 	if err != nil {
 		return nil, err
 	}
-	weight := BlockWeight(b)
+	weight := s.Weight
 	var coinbase *ProvenTx
 	for i, tx := range b.Txs {
 		if i == 0 {
@@ -156,9 +163,26 @@ func (ix *Index) Get(h int64) (*Scanned, bool) {
 	return s, ok
 }
 
-// HeaderAt implements HeaderSource for scanned (final) heights.
+// HeaderAt implements HeaderSource for final heights: scanned ones from the
+// index, and older ones from the source, which keeps every header.
 func (ix *Index) HeaderAt(h int64) (wire.BlockHeader, error) {
 	var hdr wire.BlockHeader
+	if h < ix.Start && h >= 0 {
+		ix.mu.RLock()
+		hdr, ok := ix.headers[h]
+		ix.mu.RUnlock()
+		if ok {
+			return hdr, nil
+		}
+		hdr, err := ix.src.Header(context.Background(), h)
+		if err != nil {
+			return hdr, err
+		}
+		ix.mu.Lock()
+		ix.headers[h] = hdr
+		ix.mu.Unlock()
+		return hdr, nil
+	}
 	s, ok := ix.Get(h)
 	if !ok {
 		return hdr, fmt.Errorf("bitcoin block %d is not final yet", h)
@@ -167,15 +191,36 @@ func (ix *Index) HeaderAt(h int64) (wire.BlockHeader, error) {
 	return hdr, err
 }
 
+// WeightAt returns a final block's weight, if known.
+func (ix *Index) WeightAt(h int64) (int64, bool) {
+	if h < ix.Start {
+		if ix.History == nil || h < 0 || h >= int64(len(ix.History.Weight)) {
+			return 0, false
+		}
+		return ix.History.Weight[h], true
+	}
+	s, ok := ix.Get(h)
+	if !ok {
+		return 0, false
+	}
+	return s.Weight, true
+}
+
 // ReferenceRate returns the reference fee rate (sat/kvB) for a transaction
 // confirmed at height h: the lower median of the median fee rates of the
 // ReferenceWindow blocks before h, skipping empty blocks. Heights before the
-// index's start are not available and are treated as absent.
+// index's start come from its History; without one they are absent.
 func (ix *Index) ReferenceRate(h int64) int64 {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	var meds []int64
 	for x := h - ReferenceWindow; x < h; x++ {
+		if x < ix.Start {
+			if ix.History != nil && x >= 0 && x < int64(len(ix.History.Median)) && ix.History.Median[x] >= 0 {
+				meds = append(meds, ix.History.Median[x])
+			}
+			continue
+		}
 		if s, ok := ix.scanned[x]; ok && s.HasMedian {
 			meds = append(meds, s.Median)
 		}

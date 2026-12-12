@@ -117,6 +117,57 @@ func SettlementID(height int64) qlm.Hash {
 	return qlm.TaggedHash("QLM/settlement", w.B)
 }
 
+// InputMint is the issuance of QLM against one input's share of a Bitcoin
+// fee, claimed after the fact. Its output is index 0 of InputMintID; the
+// founder's share, if any, index 1.
+type InputMint struct {
+	Ref        btc.InputRef `json:"ref"`
+	BTCHeight  int64        `json:"btc_height"`
+	Fee        int64        `json:"fee"`
+	VSize      int64        `json:"vsize"`
+	InputValue int64        `json:"input_value"`
+	TotalIn    int64        `json:"total_in"`
+	Key        qlm.PubKey   `json:"key"`
+	Reference  int64        `json:"reference_rate"`
+	Cap        qlm.Amount   `json:"cap"`
+	Amount     qlm.Amount   `json:"amount"`
+	Founder    qlm.Amount   `json:"founder"`
+}
+
+// InputMintID derives the id of an input's mint, so each input is claimed once.
+func InputMintID(r btc.InputRef) qlm.Hash {
+	var w qlm.Writer
+	w.Fixed(r.Txid[:])
+	w.U32(r.Input)
+	return qlm.TaggedHash("QLM/mint/btc-input", w.B)
+}
+
+func encodeProven(w *qlm.Writer, p btc.ProvenTx) {
+	w.I64(p.Height)
+	w.Bytes(p.Raw)
+	w.U32(p.Index)
+	w.U32(uint32(len(p.Branch)))
+	for _, h := range p.Branch {
+		w.Fixed(h[:])
+	}
+}
+
+// ClaimHash commits to everything in an input claim.
+func ClaimHash(c *btc.InputClaim) qlm.Hash {
+	var w qlm.Writer
+	encodeProven(&w, c.Tx)
+	encodeProven(&w, c.Coinbase)
+	w.U32(uint32(len(c.Parents)))
+	for _, p := range c.Parents {
+		encodeProven(&w, p.Tx)
+		encodeProven(&w, p.Coinbase)
+	}
+	w.U32(c.Input)
+	w.Fixed(c.Key[:])
+	w.Bytes([]byte(c.Signature))
+	return qlm.TaggedHash("QLM/claim", w.B)
+}
+
 // Vote is a validator's signature over a block header hash.
 type Vote struct {
 	Key qlm.PubKey    `json:"key"`
@@ -182,10 +233,14 @@ func (h *Header) Hash() qlm.Hash {
 
 // Block is a header, its body, and the votes that finalised it.
 type Block struct {
-	Header     Header   `json:"header"`
-	Txs        []Tx     `json:"txs"`
-	Mints      []Mint   `json:"mints"`
-	Settlement []Output `json:"settlement"`
+	Header Header `json:"header"`
+	Txs    []Tx   `json:"txs"`
+	Mints  []Mint `json:"mints"`
+	// Claims are after-the-fact claims the producer included, with their
+	// proofs; InputMints are what they minted.
+	Claims     []btc.InputClaim `json:"claims"`
+	InputMints []InputMint      `json:"input_mints"`
+	Settlement []Output         `json:"settlement"`
 	// TxFees and TxRebates give, for each transaction, the fee it paid and
 	// destroyed and the rebate it received. They follow from the rest of the
 	// block but are committed to, so explorers need not recompute them.
@@ -213,6 +268,24 @@ func (b *Block) BodyRoot() qlm.Hash {
 		w.I64(m.Claim.Fee)
 		w.I64(m.Claim.VSize)
 		w.Fixed(m.Claim.Key[:])
+		w.I64(m.Reference)
+		w.I64(int64(m.Cap))
+		w.I64(int64(m.Amount))
+		w.I64(int64(m.Founder))
+	}
+	w.U32(uint32(len(b.Claims)))
+	for i := range b.Claims {
+		h := ClaimHash(&b.Claims[i])
+		w.Fixed(h[:])
+	}
+	w.U32(uint32(len(b.InputMints)))
+	for _, m := range b.InputMints {
+		w.Fixed(m.Ref.Txid[:])
+		w.U32(m.Ref.Input)
+		for _, v := range []int64{m.BTCHeight, m.Fee, m.VSize, m.InputValue, m.TotalIn} {
+			w.I64(v)
+		}
+		w.Fixed(m.Key[:])
 		w.I64(m.Reference)
 		w.I64(int64(m.Cap))
 		w.I64(int64(m.Amount))

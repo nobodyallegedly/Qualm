@@ -1,7 +1,10 @@
 package btc
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"os"
 	"testing"
 
 	"github.com/btcsuite/btcd/wire"
@@ -153,5 +156,40 @@ func TestParseBTC(t *testing.T) {
 		if got, err := ParseBTC(s); err != nil || got != want {
 			t.Fatalf("%s: %d %v", s, got, err)
 		}
+	}
+}
+
+func TestHistoryCoversHeightsBeforeTheIndex(t *testing.T) {
+	m := NewMock(40, 7)
+	var buf bytes.Buffer
+	if err := BuildHistory(t.Context(), m, 30, &buf, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir() + "/h.bin"
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHistory(path, qlm.Hash{}); err == nil {
+		t.Fatal("accepted a history file with the wrong hash")
+	}
+	hist, err := LoadHistory(path, qlm.Hash(sha256.Sum256(buf.Bytes())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, _ := store.Open("")
+	ix, _ := NewIndex(m, db, 30, 3)
+	ix.History = hist
+	if err := ix.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// A transaction at height 20 is capped by medians from the history.
+	if r := ix.ReferenceRate(20); r != 7000 {
+		t.Fatalf("reference rate from history: %d", r)
+	}
+	if _, err := ix.HeaderAt(5); err != nil {
+		t.Fatal("no header before the index start:", err)
+	}
+	if w, ok := ix.WeightAt(5); !ok || w <= 0 {
+		t.Fatal("no weight from history")
 	}
 }
