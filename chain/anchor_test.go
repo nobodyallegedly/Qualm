@@ -76,3 +76,29 @@ func TestAnchorMustMatch(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// TestRecentAnchor: genesis may anchor to a block with only a few
+// confirmations, so nothing paid in the hours before launch is claimable.
+// Claims after it still wait until they are final.
+func TestRecentAnchor(t *testing.T) {
+	h := newHarness(t, 0, qlm.PubKey{})
+	tip, _ := h.btc.TipHeight(t.Context())
+	p := h.s.Params
+	p.BTCStartHeight = tip - 1 // two confirmations, well short of claim depth
+	hdr, _ := h.btc.Header(t.Context(), p.BTCStartHeight)
+	p.BTCAnchor = hdr.BlockHash()
+	h.s, _ = Genesis(p)
+	_ = h.ix.Sync(t.Context())
+	if p.BTCStartHeight <= h.ix.Final() {
+		t.Fatal("setup: anchor is already final")
+	}
+	h.next(h.boot) // block 1 checks the anchor against a block not yet final
+	alice := qlm.NewPrivKey()
+	h.claim(5_000, alice.PubKey())
+	for i := 0; i < 6; i++ {
+		h.next(h.boot)
+	}
+	if _, bal := h.outputsOf(alice.PubKey()); bal == 0 {
+		t.Fatal("a claim after a recent anchor never minted")
+	}
+}

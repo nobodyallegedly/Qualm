@@ -57,7 +57,7 @@ func (n *testNode) Propose(round int32, now time.Time, ev []chain.Evidence, incl
 	if n.omit {
 		txs = nil
 	}
-	target := min(n.ix.Final(), s.BTCHeight+s.Params.MaxBTCBlocksPerBlock)
+	target := max(s.BTCHeight, min(n.ix.Final(), s.BTCHeight+s.Params.MaxBTCBlocksPerBlock))
 	b, _, err := s.Build(chain.Proposal{Time: max(now.Unix(), s.Time+1), Producer: n.key.PubKey(), BTCHeight: target,
 		Txs: dedupe(txs), Evidence: ev, Round: round}, n.ix, false)
 	return b, err
@@ -172,7 +172,7 @@ func setup(t *testing.T, k int) (*chain.State, *btc.Mock, []qlm.PrivKey, chain.P
 	next := func(txs ...chain.Tx) {
 		t.Helper()
 		_ = ix.Sync(context.Background())
-		target := min(ix.Final(), s.BTCHeight+p.MaxBTCBlocksPerBlock)
+		target := max(s.BTCHeight, min(ix.Final(), s.BTCHeight+p.MaxBTCBlocksPerBlock))
 		b, _, err := s.Build(chain.Proposal{Time: s.Time + 60, Producer: s.Proposer(), BTCHeight: target, Txs: txs}, ix, false)
 		if err != nil {
 			t.Fatal(err)

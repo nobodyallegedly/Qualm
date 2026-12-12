@@ -160,8 +160,9 @@ func (ix *Index) Get(h int64) (*Scanned, bool) {
 	return s, ok
 }
 
-// HeaderAt implements HeaderSource for final heights: scanned ones from the
-// index, and older ones from the source, which keeps every header.
+// HeaderAt implements HeaderSource: scanned heights from the index, older
+// ones from the source (cached; a pruned node keeps every header), and
+// heights not final yet from the source, uncached.
 func (ix *Index) HeaderAt(h int64) (wire.BlockHeader, error) {
 	var hdr wire.BlockHeader
 	if h < ix.Start && h >= 0 {
@@ -182,7 +183,10 @@ func (ix *Index) HeaderAt(h int64) (wire.BlockHeader, error) {
 	}
 	s, ok := ix.Get(h)
 	if !ok {
-		return hdr, fmt.Errorf("bitcoin block %d is not final yet", h)
+		// Not final yet: ask the source, uncached, since a recent block can
+		// still be reorganised away. Genesis may anchor to such a block; no
+		// claim can reach one, because claims wait for 100 confirmations.
+		return ix.src.Header(context.Background(), h)
 	}
 	err := hdr.Deserialize(bytes.NewReader(s.Header))
 	return hdr, err
