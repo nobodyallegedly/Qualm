@@ -1,5 +1,5 @@
 // Package chain is Qualm's ledger: transactions, blocks, the UTXO set, decay,
-// the pot, fee rebates, the producer's remainder and proof-of-fee mints.
+// the pot and its three queues (claimants, spenders, validators) and proof-of-fee mints.
 package chain
 
 import (
@@ -104,7 +104,8 @@ type Mint struct {
 	Claim     btc.Found  `json:"claim"`
 	Reference int64      `json:"reference_rate"` // sat/kvB
 	Cap       qlm.Amount `json:"cap"`
-	Amount    qlm.Amount `json:"amount"`
+	Amount    qlm.Amount `json:"amount"` // the capped claim, put into the pot
+	Paid      qlm.Amount `json:"paid"`   // what the pot paid the claimant
 	Founder   qlm.Amount `json:"founder"`
 }
 
@@ -116,7 +117,7 @@ func (m *Mint) ID() qlm.Hash { return MintID(m.Claim.Txid) }
 func MintID(txid chainhash.Hash) qlm.Hash { return qlm.TaggedHash("QLM/mint/btc", txid[:]) }
 
 // SettlementID is the id of a block's settlement: its rebate outputs, in the
-// order of the transactions they belong to, then the producer's remainder.
+// order of the transactions they belong to, then validators' payments by key.
 func SettlementID(height int64) qlm.Hash {
 	var w qlm.Writer
 	w.I64(height)
@@ -136,7 +137,8 @@ type InputMint struct {
 	Key        qlm.PubKey   `json:"key"`
 	Reference  int64        `json:"reference_rate"`
 	Cap        qlm.Amount   `json:"cap"`
-	Amount     qlm.Amount   `json:"amount"`
+	Amount     qlm.Amount   `json:"amount"` // the capped share, put into the pot
+	Paid       qlm.Amount   `json:"paid"`   // what the pot paid the claimant
 	Founder    qlm.Amount   `json:"founder"`
 }
 
@@ -187,15 +189,20 @@ type Header struct {
 	BTCHeight int64      `json:"btc_height"` // Bitcoin claims processed through this height
 	Producer  qlm.PubKey `json:"producer"`
 
-	Pot       qlm.Amount `json:"pot"`       // value every output lost during this block
-	Rebates   qlm.Amount `json:"rebates"`   // paid from the pot to this block's transactions
-	Remainder qlm.Amount `json:"remainder"` // paid from the pot to the producer
-	Fees      qlm.Amount `json:"fees"`      // destroyed
-	Minted    qlm.Amount `json:"minted"`    // to claimants, against Bitcoin fees
-	Founder   qlm.Amount `json:"founder"`   // to the founder key
-	Supply    qlm.Amount `json:"supply"`    // QLM in existence after this block
-	Staked    qlm.Amount `json:"staked"`    // stake at the end of this block
-	Slashed   qlm.Amount `json:"slashed"`   // stake destroyed for equivocation
+	Pot     qlm.Amount `json:"pot"`     // value every output lost during this block
+	Rebates qlm.Amount `json:"rebates"` // paid from the pot to this block's transactions
+	// The three queues: claimants, spenders (Rebates) and validators.
+	ClaimsPaid   qlm.Amount `json:"claims_paid"`   // paid to Bitcoin claimants, at most Minted
+	Validators   qlm.Amount `json:"validators"`    // paid to validators, by their stake's decay
+	StakeDecay   qlm.Amount `json:"stake_decay"`   // V: what staked outputs lost this block
+	PotDestroyed qlm.Amount `json:"pot_destroyed"` // destroyed: no one in the queues, or nothing staked
+	Carry        qlm.Amount `json:"carry"`         // dust and forfeits, into the next block's pot
+	Fees         qlm.Amount `json:"fees"`          // destroyed
+	Minted       qlm.Amount `json:"minted"`        // to claimants, against Bitcoin fees
+	Founder      qlm.Amount `json:"founder"`       // to the founder key
+	Supply       qlm.Amount `json:"supply"`        // QLM in existence after this block
+	Staked       qlm.Amount `json:"staked"`        // stake at the end of this block
+	Slashed      qlm.Amount `json:"slashed"`       // stake destroyed for equivocation
 
 	FounderPPM uint32     `json:"founder_ppm"` // φ, in millionths, printed even when zero
 	FounderKey qlm.PubKey `json:"founder_key"`
@@ -221,7 +228,7 @@ func (h *Header) Hash() qlm.Hash {
 	w.Fixed(h.UTXORoot[:])
 	w.I64(h.BTCHeight)
 	w.Fixed(h.Producer[:])
-	for _, a := range []qlm.Amount{h.Pot, h.Rebates, h.Remainder, h.Fees, h.Minted, h.Founder, h.Supply, h.Staked, h.Slashed} {
+	for _, a := range []qlm.Amount{h.Pot, h.Rebates, h.ClaimsPaid, h.Validators, h.StakeDecay, h.PotDestroyed, h.Carry, h.Fees, h.Minted, h.Founder, h.Supply, h.Staked, h.Slashed} {
 		w.I64(int64(a))
 	}
 	w.U32(h.FounderPPM)
@@ -279,6 +286,7 @@ func (b *Block) BodyRoot() qlm.Hash {
 		w.I64(m.Reference)
 		w.I64(int64(m.Cap))
 		w.I64(int64(m.Amount))
+		w.I64(int64(m.Paid))
 		w.I64(int64(m.Founder))
 	}
 	w.U32(uint32(len(b.Claims)))
@@ -297,6 +305,7 @@ func (b *Block) BodyRoot() qlm.Hash {
 		w.I64(m.Reference)
 		w.I64(int64(m.Cap))
 		w.I64(int64(m.Amount))
+		w.I64(int64(m.Paid))
 		w.I64(int64(m.Founder))
 	}
 	w.U32(uint32(len(b.Evidence)))

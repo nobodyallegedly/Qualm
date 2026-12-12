@@ -4,8 +4,8 @@
 
 Reference validator node for Qualm (QLM), as specified in the whitepaper. It is a
 working node: it follows Bitcoin, mints QLM against Bitcoin fees, decays every
-output by age, pays each block's pot back as fee rebates and producer
-remainder, destroys fees, and serves a JSON API for wallets and the explorer.
+output by age, pays each block's pot (decay plus new pangs) out through three
+queues, to Bitcoin claimants, Qualm spenders and validators, destroys fees, and serves a JSON API for wallets and the explorer.
 
 ## Quick start: a devnet
 
@@ -76,7 +76,7 @@ To claim a real transaction's fee, add the output printed by
 | `qlm` | Amounts (pangs), BIP-340 keys, `qlm1…` bech32m addresses, tagged hashes |
 | `decay` | The decay rule in exact integer arithmetic |
 | `btc` | Fees, median fee rates, the reference rate and cap, claim outputs, Merkle proofs, the Bitcoin index, the bitcoind adapter and the mock chain |
-| `chain` | Transactions, blocks, the UTXO set, the pot, rebates, remainder, mints, proposer selection and votes |
+| `chain` | Transactions, blocks, the UTXO set, the pot and its three queues, mints, proposer selection and votes |
 | `consensus` | Tendermint-style rounds (propose, prevote, precommit, locks), inclusion lists, equivocation evidence, the double-sign guard |
 | `p2p` | Gossip between nodes over HTTP |
 | `node` | Ledger replay, mempool, Bitcoin and peer sync, the consensus backend |
@@ -102,15 +102,25 @@ To claim a real transaction's fee, add the output printed by
   case; the original 0.1%-a-week tests run on it. Spending resets nothing,
   and outputs worth 0 pangs are removed. Headers print the rate applied, D,
   the measured use at weekly updates, and the next rate.
-* **Pot.** The pot of block h is the total value of all outputs at h − 1 minus
-  their total at h. Rounding residue and removed dust are in it by
-  construction.
-* **Rebates.** Transaction i receives `min(floor(fᵢ/2), floor(P·fᵢ/F))`,
-  paid to its `rebate_to` key in the block's settlement. The producer receives
-  the rest of the pot. Fees are destroyed.
-* **Ledger check.** Every block asserts that the outputs' value equals
-  supply, and supply always equals minted + founder share − fees destroyed.
-  Both are printed in the header with the pot, rebates, remainder and stake.
+* **One tap, three queues.** Block h's pot is P = D + M: D is what all
+  outputs lost to decay (with rounding residue, removed dust and last
+  block's carry), M the pangs claimed against Bitcoin fees in the block. With
+  F the block's Qualm fees and V what staked outputs lost to decay,
+  W = M + F + V, and each queue is paid in proportion to what it put in, up
+  to its ceiling:
+  claimant j gets `floor(mⱼ · min(W, P) / W)` (at most a pang per sat);
+  spender i gets `floor(fᵢ · min(W, 2P) / (2W))` (at most half its fee, to
+  its `rebate_to` key); validators share G = P − claims − rebates by their
+  own stake's decay, `floor(G · vₖ / V)`, with no ceiling. If W = 0 the pot is
+  destroyed; if nothing is staked, G is. A proposer whose round passed
+  without its block forfeits its share, and that and rounding dust carry
+  into the next pot. Only M adds to supply; fees are destroyed. When Qualm is
+  idle, claims are paid in full and validators take everyone's decay; when
+  it is busy, a Bitcoin claim pays less than a pang per sat.
+* **Ledger check.** Every block asserts that the outputs' value plus the
+  carry equals supply, and that supply equals minted + founder share − fees
+  destroyed − slashed − pot destroyed. Headers print the pot, M, what each
+  queue received, V, the carry and anything destroyed.
 * **Mints.** Each block names the Bitcoin height it has processed claims
   through, advancing at most 6 Bitcoin blocks per Qualm block. It must mint
   every `OP_RETURN "QLM" <32-byte key>` claim in the Bitcoin blocks it passes,
@@ -173,7 +183,7 @@ All amounts are integer pangs (1 QLM = 100,000,000 pangs). CORS is open.
 |---|---|
 | `GET /v1/status` | Height, tip, next proposer, Bitcoin heights, supply |
 | `GET /v1/params` | Genesis parameters |
-| `GET /v1/supply` | In existence, minted, founder, fees destroyed, decayed, rebates, remainder, staked, the share minted from Bitcoin blocks less than half full, the decay rate; Bitcoin and Scruple columns |
+| `GET /v1/supply` | In existence, minted, founder, fees destroyed, decayed, claims paid, rebates, validators, pot destroyed, staked, the share minted from Bitcoin blocks less than half full, the decay rate; Bitcoin and Scruple columns |
 | `GET /v1/decay` | Current weekly rate, annual loss at that rate, λ, D, last measured use, target, next update |
 | `GET /v1/blocks?before=&limit=` | Recent headers |
 | `GET /v1/blocks/{height or hash}` | A block with its txids, per-tx fees and rebates |
@@ -218,7 +228,9 @@ go test ./...
 ```
 
 They cover the decay vectors, the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the founder
-share, rebates and destroyed fees, wash trading losing at least half its fee,
+share, rebates and destroyed fees, wash trading losing at least half its fee (by a plain key and by a staked
+producer), a Bitcoin claim paid under a pang per sat when Qualm is busy and
+in full when idle, validators taking the rest, a missed proposer forfeiting,
 dust removal, stake taking over from the bootstrap key, forged signatures,
 double spends, tampered blocks (skipped claims, inflated settlement, missing
 or foreign votes), Merkle proofs and the 64-byte-transaction defence, BIP-322 against the BIP's own vectors, forward-only issuance (claims at or before the anchor refused by both paths, a wrong anchor refused), after-the-fact claims (pro-rata shares, wrong signer, changed key, missing or repeated parents, depth, OP_RETURN precedence, each input once), median

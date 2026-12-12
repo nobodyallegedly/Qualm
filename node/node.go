@@ -419,7 +419,7 @@ func (n *Node) commitLocked(b *chain.Block, ns *chain.State) error {
 	h := b.Header
 	n.log.Info("block", "height", h.Height, "round", h.Round, "producer", h.Producer.Address(), "votes", len(b.Votes),
 		"txs", len(b.Txs), "mints", len(b.Mints)+len(b.InputMints),
-		"pot", h.Pot.String(), "rebates", h.Rebates.String(), "remainder", h.Remainder.String(),
+		"pot", h.Pot.String(), "rebates", h.Rebates.String(), "claims_paid", h.ClaimsPaid.String(), "validators", h.Validators.String(),
 		"fees_destroyed", h.Fees.String(), "minted", h.Minted.String(), "supply", h.Supply.String(), "btc", h.BTCHeight)
 	for _, c := range n.notify {
 		select {
