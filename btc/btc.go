@@ -144,3 +144,11 @@ func ClaimScript(k qlm.PubKey) []byte {
 // StrippedSize is the size of the transaction without witness data, which is
 // what Bitcoin's Merkle tree hashes.
 func StrippedSize(tx *wire.MsgTx) int { return tx.SerializeSizeStripped() }
+
+// MaxBlockWeight is Bitcoin's block weight limit.
+const MaxBlockWeight = 4_000_000
+
+// BlockWeight is a block's weight in weight units.
+func BlockWeight(b *Block) int64 {
+	return blockchain.GetBlockWeight(btcutil.NewBlock(&wire.MsgBlock{Header: b.Header, Transactions: b.Txs}))
+}

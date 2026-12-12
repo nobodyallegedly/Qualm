@@ -174,7 +174,7 @@ func balance(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s at height %d\n  balance:       %s QLM\n  in a year:     %s QLM (if it is not spent; spending it changes nothing)\n  of which stake: %s QLM\n",
+	fmt.Printf("%s at height %d\n  balance:       %s QLM\n  in a year:     %s QLM (at the current decay rate; spending it changes nothing)\n  of which stake: %s QLM\n",
 		v.Address, v.Height, v.Balance, v.BalanceInAYear, v.Staked)
 	return nil
 }

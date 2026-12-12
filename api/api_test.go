@@ -107,13 +107,26 @@ func TestDevnetEndToEnd(t *testing.T) {
 		t.Fatalf("tx: %+v", got)
 	}
 	var supply struct {
-		InExistence   qlm.Amount `json:"in_existence"`
-		Minted        qlm.Amount `json:"minted"`
-		FeesDestroyed qlm.Amount `json:"fees_destroyed"`
+		InExistence    qlm.Amount `json:"in_existence"`
+		Minted         qlm.Amount `json:"minted"`
+		FeesDestroyed  qlm.Amount `json:"fees_destroyed"`
+		HalfEmptyShare float64    `json:"minted_half_empty_share"`
 	}
 	call("GET", "/v1/supply", nil, &supply)
 	if supply.InExistence != supply.Minted-supply.FeesDestroyed {
 		t.Fatalf("supply: %+v", supply)
+	}
+	// Every mock Bitcoin block is nearly empty.
+	if supply.HalfEmptyShare != 1 {
+		t.Fatalf("half-empty share %v", supply.HalfEmptyShare)
+	}
+	var dec struct {
+		Rate uint32 `json:"rate_ppm"`
+		Next int64  `json:"next_update"`
+	}
+	call("GET", "/v1/decay", nil, &dec)
+	if dec.Rate != 2300 || dec.Next != 10_080 {
+		t.Fatalf("decay: %+v", dec)
 	}
 
 	// Restart: the ledger replays to the same tip.
