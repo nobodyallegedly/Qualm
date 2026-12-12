@@ -26,8 +26,12 @@ const (
 	// Plain is an ordinary output.
 	Plain OutKind = 0
 	// Stake is an output its key has locked as validator stake. It decays
-	// like any other output.
+	// like any other output, and it can only be spent into stake or
+	// unbonding outputs.
 	Stake OutKind = 1
+	// Unbonding is stake on its way out: it no longer votes, it can still be
+	// slashed, and it cannot be spent until after its Until height.
+	Unbonding OutKind = 2
 )
 
 // Output is a value paid to a key. Its value is nominal at creation and
@@ -36,6 +40,7 @@ type Output struct {
 	Value qlm.Amount `json:"value"`
 	Key   qlm.PubKey `json:"key"`
 	Kind  OutKind    `json:"kind,omitempty"`
+	Until int64      `json:"until,omitempty"` // unbonding outputs only
 }
 
 // Input spends an output. Sig is the BIP-340 signature of the spent
@@ -79,6 +84,7 @@ func encodeOutput(w *qlm.Writer, o Output) {
 	w.I64(int64(o.Value))
 	w.Fixed(o.Key[:])
 	w.U8(uint8(o.Kind))
+	w.I64(o.Until)
 }
 
 // Sign signs every input whose spent output belongs to key.
@@ -168,17 +174,12 @@ func ClaimHash(c *btc.InputClaim) qlm.Hash {
 	return qlm.TaggedHash("QLM/claim", w.B)
 }
 
-// Vote is a validator's signature over a block header hash.
-type Vote struct {
-	Key qlm.PubKey    `json:"key"`
-	Sig qlm.Signature `json:"sig"`
-}
-
 // Header is printed in full in every block, including what the block's
 // producer was paid and what holding cost everyone else.
 type Header struct {
 	ChainID   string     `json:"chain_id"`
 	Height    int64      `json:"height"`
+	Round     int32      `json:"round"` // consensus round in which it was proposed
 	Prev      qlm.Hash   `json:"prev"`
 	Time      int64      `json:"time"`
 	BodyRoot  qlm.Hash   `json:"body_root"`
@@ -194,6 +195,7 @@ type Header struct {
 	Founder   qlm.Amount `json:"founder"`   // to the founder key
 	Supply    qlm.Amount `json:"supply"`    // QLM in existence after this block
 	Staked    qlm.Amount `json:"staked"`    // stake at the end of this block
+	Slashed   qlm.Amount `json:"slashed"`   // stake destroyed for equivocation
 
 	FounderPPM uint32     `json:"founder_ppm"` // φ, in millionths, printed even when zero
 	FounderKey qlm.PubKey `json:"founder_key"`
@@ -212,13 +214,14 @@ func (h *Header) Hash() qlm.Hash {
 	var w qlm.Writer
 	w.Bytes([]byte(h.ChainID))
 	w.I64(h.Height)
+	w.U32(uint32(h.Round))
 	w.Fixed(h.Prev[:])
 	w.I64(h.Time)
 	w.Fixed(h.BodyRoot[:])
 	w.Fixed(h.UTXORoot[:])
 	w.I64(h.BTCHeight)
 	w.Fixed(h.Producer[:])
-	for _, a := range []qlm.Amount{h.Pot, h.Rebates, h.Remainder, h.Fees, h.Minted, h.Founder, h.Supply, h.Staked} {
+	for _, a := range []qlm.Amount{h.Pot, h.Rebates, h.Remainder, h.Fees, h.Minted, h.Founder, h.Supply, h.Staked, h.Slashed} {
 		w.I64(int64(a))
 	}
 	w.U32(h.FounderPPM)
@@ -246,7 +249,12 @@ type Block struct {
 	// block but are committed to, so explorers need not recompute them.
 	TxFees    []qlm.Amount `json:"tx_fees"`
 	TxRebates []qlm.Amount `json:"tx_rebates"`
-	Votes     []Vote       `json:"votes"`
+	// Evidence of equivocation, each of which slashes its signer's stake.
+	Evidence []Evidence `json:"evidence"`
+	// Votes are the precommits, all from CommitRound, that finalised the
+	// block. They are not part of its hash.
+	CommitRound int32  `json:"commit_round"`
+	Votes       []Vote `json:"votes"`
 }
 
 // BodyRoot commits to the transactions (with signatures), mints and
@@ -290,6 +298,15 @@ func (b *Block) BodyRoot() qlm.Hash {
 		w.I64(int64(m.Cap))
 		w.I64(int64(m.Amount))
 		w.I64(int64(m.Founder))
+	}
+	w.U32(uint32(len(b.Evidence)))
+	for _, e := range b.Evidence {
+		for _, v := range []Vote{e.A, e.B} {
+			d := v.Digest(b.Header.ChainID)
+			w.Fixed(d[:])
+			w.Fixed(v.Key[:])
+			w.Fixed(v.Sig[:])
+		}
 	}
 	w.U32(uint32(len(b.Settlement)))
 	for _, o := range b.Settlement {
@@ -355,7 +372,11 @@ func compareHash(a, b qlm.Hash) int {
 	return 0
 }
 
-// Sign adds key's vote for the block.
+// Sign adds key's precommit for the block in its proposal round, which is
+// how a lone validator commits its own block.
 func (b *Block) Sign(key qlm.PrivKey) {
-	b.Votes = append(b.Votes, Vote{key.PubKey(), key.Sign(b.Header.Hash())})
+	b.CommitRound = b.Header.Round
+	v := Vote{Type: Precommit, Height: b.Header.Height, Round: b.Header.Round, Block: b.Header.Hash()}
+	v.Sign(b.Header.ChainID, key)
+	b.Votes = append(b.Votes, v)
 }

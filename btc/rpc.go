@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -147,15 +148,14 @@ func (r *RPCSource) Header(ctx context.Context, height int64) (wire.BlockHeader,
 // ParseBTC parses a decimal BTC amount exactly into sats.
 func ParseBTC(s string) (int64, error) {
 	whole, frac, _ := strings.Cut(s, ".")
-	if len(frac) > 8 {
+	if whole == "" || len(frac) > 8 || strings.HasPrefix(whole, "-") || strings.HasPrefix(whole, "+") {
 		return 0, fmt.Errorf("bad BTC amount %q", s)
 	}
 	frac += strings.Repeat("0", 8-len(frac))
-	var w, f int64
-	if _, err := fmt.Sscan(whole, &w); err != nil {
-		return 0, fmt.Errorf("bad BTC amount %q", s)
-	}
-	if _, err := fmt.Sscan(frac, &f); err != nil {
+	// Base 10 explicitly: fractions such as "00000770" must not read as octal.
+	w, err1 := strconv.ParseInt(whole, 10, 64)
+	f, err2 := strconv.ParseInt(frac, 10, 64)
+	if err1 != nil || err2 != nil || f < 0 || w > 21_000_000 {
 		return 0, fmt.Errorf("bad BTC amount %q", s)
 	}
 	return w*100_000_000 + f, nil

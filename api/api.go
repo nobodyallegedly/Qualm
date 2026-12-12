@@ -49,12 +49,16 @@ func New(n *node.Node, dev *btc.Mock) *Server {
 	s.mux.HandleFunc("GET /v1/claim-message", s.claimMessage)
 	s.mux.HandleFunc("GET /v1/bitcoin", s.bitcoin)
 	s.mux.HandleFunc("GET /v1/events", s.events)
+	s.mux.Handle("/p2p/", n.P2P())
 	if dev != nil {
 		s.mux.HandleFunc("POST /dev/bitcoin/pay", s.devPay)
 		s.mux.HandleFunc("POST /dev/bitcoin/mine", s.devMine)
 		s.mux.HandleFunc("POST /dev/bitcoin/fund", s.devFund)
 		s.mux.HandleFunc("POST /dev/bitcoin/spend", s.devSpend)
 		s.mux.HandleFunc("POST /dev/bitcoin/prove", s.devProve)
+		// A bitcoind-compatible JSON-RPC view of the mock chain, so other
+		// devnet nodes can follow it with -bitcoind.
+		s.mux.Handle("POST /dev/bitcoind", dev)
 	}
 	return s
 }
@@ -95,6 +99,7 @@ func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
 		"mempool":         s.n.MempoolSize(),
 		"utxos":           len(st.UTXOs),
 		"min_relay_fee":   node.MinRelayFee,
+		"peers":           s.n.Peers(),
 		"blocks_per_week": decay.BlocksPerWeek,
 		"decay_ppm":       st.DecayPPM,
 		"decay_percent":   decay.Percent(st.DecayPPM) + " a week",

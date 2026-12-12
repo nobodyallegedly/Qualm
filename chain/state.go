@@ -1,7 +1,6 @@
 package chain
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/big"
@@ -32,6 +31,9 @@ type Params struct {
 	// Bitcoin, so catching up is spread over several blocks.
 	MaxBTCBlocksPerBlock int64 `json:"max_btc_blocks_per_block"`
 	MaxTxsPerBlock       int   `json:"max_txs_per_block"`
+	// UnbondingBlocks is how long unstaked QLM stays slashable and locked,
+	// and how old evidence of equivocation may be.
+	UnbondingBlocks int64 `json:"unbonding_blocks"`
 
 	// FounderPPM is the founder's share φ, in millionths of each claim,
 	// minted on top of the claim to FounderKey. It is printed in every header.
@@ -54,7 +56,8 @@ type Params struct {
 // DefaultParams are mainnet's parameters, less the keys and start height.
 func DefaultParams() Params {
 	return Params{ChainID: "qualm", BlockSeconds: 60, ClaimDepth: 100, MaxBTCBlocksPerBlock: 6, MaxTxsPerBlock: 5000,
-		Decay: decay.DefaultRule()}
+		UnbondingBlocks: 2 * decay.BlocksPerWeek,
+		Decay:           decay.DefaultRule()}
 }
 
 // Claims is a validator's view of Bitcoin: final blocks and their claims.
@@ -78,6 +81,8 @@ type Totals struct {
 	// MintedHalfEmpty is the part of Minted claimed from Bitcoin blocks less
 	// than half full, where the cap is weakest.
 	MintedHalfEmpty qlm.Amount `json:"minted_half_empty"`
+	// Slashed is stake destroyed for equivocation.
+	Slashed qlm.Amount `json:"slashed"`
 }
 
 // ClaimRecord says where a Bitcoin transaction's claim was minted.
@@ -98,7 +103,9 @@ type State struct {
 	Claimed   map[chainhash.Hash]ClaimRecord
 	// ClaimedInputs records after-the-fact claims, one per input.
 	ClaimedInputs map[btc.InputRef]ClaimRecord
-	Totals        Totals
+	// Punished records equivocations already slashed.
+	Punished map[evidenceKey]int64
+	Totals   Totals
 
 	// Decay: the weekly rate in force, its per-block λ in Q64 nats, the index
 	// D after this block, and the last measured use.
@@ -106,9 +113,11 @@ type State struct {
 	Lambda   uint64
 	D        decay.Index
 	LastUse  uint64
-	// Destroyed[h] is fees minus rebates in block h. It is append-only, so
-	// clones may share it.
-	Destroyed []qlm.Amount
+	// Fees minus rebates destroyed in the current week so far, and in each
+	// of the three weeks before it. Updates fall on week boundaries and the
+	// window is four weeks, so these sum to exactly the window.
+	WeekDestroyed qlm.Amount
+	PastDestroyed [3]qlm.Amount
 }
 
 // Genesis returns the genesis block and the state after it. The genesis
@@ -124,9 +133,8 @@ func Genesis(p Params) (*State, *Block) {
 	s := &State{
 		Params: p, Height: 0, Tip: b.Header.Hash(), Time: p.GenesisTime, BTCHeight: p.BTCStartHeight,
 		UTXOs: map[OutPoint]*UTXO{}, Claimed: map[chainhash.Hash]ClaimRecord{},
-		ClaimedInputs: map[btc.InputRef]ClaimRecord{},
-		DecayPPM:      p.Decay.CeilingPPM, Lambda: decay.Lambda(p.Decay.CeilingPPM),
-		Destroyed: []qlm.Amount{0},
+		ClaimedInputs: map[btc.InputRef]ClaimRecord{}, Punished: map[evidenceKey]int64{},
+		DecayPPM: p.Decay.CeilingPPM, Lambda: decay.Lambda(p.Decay.CeilingPPM),
 	}
 	return s, b
 }
@@ -141,6 +149,10 @@ func (s *State) Clone() *State {
 	c.Claimed = make(map[chainhash.Hash]ClaimRecord, len(s.Claimed))
 	for k, v := range s.Claimed {
 		c.Claimed[k] = v
+	}
+	c.Punished = make(map[evidenceKey]int64, len(s.Punished))
+	for k, v := range s.Punished {
+		c.Punished[k] = v
 	}
 	c.ClaimedInputs = make(map[btc.InputRef]ClaimRecord, len(s.ClaimedInputs))
 	for k, v := range s.ClaimedInputs {
@@ -184,31 +196,6 @@ func (s *State) Validators() []Validator {
 	return vs
 }
 
-// Proposer picks the producer of the next block, weighted by stake. With no
-// stake, it is the bootstrap key.
-func (s *State) Proposer() qlm.PubKey {
-	vs := s.Validators()
-	var total uint64
-	for _, v := range vs {
-		total += uint64(v.Stake)
-	}
-	if total == 0 {
-		return s.Params.Bootstrap
-	}
-	var w qlm.Writer
-	w.Fixed(s.Tip[:])
-	w.I64(s.Height + 1)
-	seed := qlm.TaggedHash("QLM/proposer", w.B)
-	r := binary.LittleEndian.Uint64(seed[:8]) % total
-	for _, v := range vs {
-		if r < uint64(v.Stake) {
-			return v.Key
-		}
-		r -= uint64(v.Stake)
-	}
-	panic("unreachable")
-}
-
 // Proposal is what a producer chooses; everything else in a block follows
 // from it and the previous state.
 type Proposal struct {
@@ -217,6 +204,8 @@ type Proposal struct {
 	BTCHeight int64
 	Txs       []Tx
 	Claims    []btc.InputClaim
+	Evidence  []Evidence
+	Round     int32
 }
 
 // ErrTx wraps a reason a transaction is invalid in a block.
@@ -274,8 +263,32 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		return nil, nil, errors.New("decay increased value")
 	}
 
+	// 1b. Evidence of equivocation destroys the signer's stake and unbonding
+	//     stake, before any transaction can move it.
+	var slashed qlm.Amount
+	var evidence []Evidence
+	if len(p.Evidence) > MaxEvidencePerBlock && strict {
+		return nil, nil, errors.New("too much evidence")
+	}
+	for i := range p.Evidence {
+		e := &p.Evidence[i]
+		amt, err := n.slash(e, h, d, memo)
+		if err != nil {
+			if strict {
+				return nil, nil, fmt.Errorf("evidence %d: %w", i, err)
+			}
+			continue
+		}
+		slashed += amt
+		after -= amt
+		evidence = append(evidence, *e)
+		if len(evidence) == MaxEvidencePerBlock {
+			break
+		}
+	}
+
 	// 2. Transactions. Inputs count at their decayed value; fees are destroyed.
-	b := &Block{}
+	b := &Block{Evidence: evidence}
 	var fees []qlm.Amount
 	var feeTotal qlm.Amount
 	type created struct {
@@ -326,10 +339,10 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 			}
 			id := m.ID()
 			if m.Amount > 0 {
-				outs = append(outs, created{OutPoint{id, 0}, &UTXO{Output{m.Amount, f.Key, Plain}, h, d}})
+				outs = append(outs, created{OutPoint{id, 0}, &UTXO{Output{Value: m.Amount, Key: f.Key}, h, d}})
 			}
 			if m.Founder > 0 {
-				outs = append(outs, created{OutPoint{id, 1}, &UTXO{Output{m.Founder, s.Params.FounderKey, Plain}, h, d}})
+				outs = append(outs, created{OutPoint{id, 1}, &UTXO{Output{Value: m.Founder, Key: s.Params.FounderKey}, h, d}})
 			}
 			n.Claimed[f.Txid] = ClaimRecord{h, id}
 			n.Totals.BTCFees += f.Fee
@@ -354,10 +367,10 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		}
 		id := InputMintID(m.Ref)
 		if m.Amount > 0 {
-			outs = append(outs, created{OutPoint{id, 0}, &UTXO{Output{m.Amount, m.Key, Plain}, h, d}})
+			outs = append(outs, created{OutPoint{id, 0}, &UTXO{Output{Value: m.Amount, Key: m.Key}, h, d}})
 		}
 		if m.Founder > 0 {
-			outs = append(outs, created{OutPoint{id, 1}, &UTXO{Output{m.Founder, s.Params.FounderKey, Plain}, h, d}})
+			outs = append(outs, created{OutPoint{id, 1}, &UTXO{Output{Value: m.Founder, Key: s.Params.FounderKey}, h, d}})
 		}
 		n.ClaimedInputs[m.Ref] = ClaimRecord{h, id}
 		n.Totals.BTCFees += int64(mulDiv(qlm.Amount(m.Fee), qlm.Amount(m.InputValue), qlm.Amount(m.TotalIn)))
@@ -379,12 +392,12 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		b.TxFees = append(b.TxFees, f)
 		b.TxRebates = append(b.TxRebates, r)
 		if r > 0 {
-			b.Settlement = append(b.Settlement, Output{r, b.Txs[i].RebateTo, Plain})
+			b.Settlement = append(b.Settlement, Output{Value: r, Key: b.Txs[i].RebateTo})
 		}
 	}
 	remainder := pot - rebates
 	if remainder > 0 {
-		b.Settlement = append(b.Settlement, Output{remainder, p.Producer, Plain})
+		b.Settlement = append(b.Settlement, Output{Value: remainder, Key: p.Producer})
 	}
 	sid := SettlementID(h)
 	for j, o := range b.Settlement {
@@ -395,7 +408,8 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	}
 
 	// 5. The ledger.
-	n.Supply = s.Supply - feeTotal + minted + founder
+	n.Supply = s.Supply - feeTotal - slashed + minted + founder
+	n.Totals.Slashed += slashed
 	n.Height, n.Time, n.BTCHeight = h, p.Time, p.BTCHeight
 	n.Totals.Minted += minted
 	n.Totals.Founder += founder
@@ -406,14 +420,13 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	// 6. The decay rate: once a week, measure use over the last four weeks
 	//    and move the rate toward its target, from the next block on.
 	n.D = d
-	n.Destroyed = append(n.Destroyed[:h], feeTotal-rebates)
+	n.WeekDestroyed += feeTotal - rebates
 	var use uint64
 	if h%decay.BlocksPerWeek == 0 {
 		span := min(int64(decay.Window), h)
-		var destroyed qlm.Amount
-		for x := h - span + 1; x <= h; x++ {
-			destroyed += n.Destroyed[x]
-		}
+		destroyed := n.WeekDestroyed + n.PastDestroyed[0] + n.PastDestroyed[1] + n.PastDestroyed[2]
+		n.PastDestroyed = [3]qlm.Amount{n.WeekDestroyed, n.PastDestroyed[0], n.PastDestroyed[1]}
+		n.WeekDestroyed = 0
 		use = decay.Use(destroyed, n.Supply, span)
 		n.LastUse = use
 		n.DecayPPM = s.Params.Decay.Next(s.DecayPPM, use)
@@ -435,7 +448,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		ChainID: s.Params.ChainID, Height: h, Prev: s.Tip, Time: p.Time,
 		BTCHeight: p.BTCHeight, Producer: p.Producer,
 		Pot: pot, Rebates: rebates, Remainder: remainder, Fees: feeTotal,
-		Minted: minted, Founder: founder, Supply: n.Supply, Staked: staked,
+		Minted: minted, Founder: founder, Supply: n.Supply, Staked: staked, Slashed: slashed, Round: p.Round,
 		FounderPPM: s.Params.FounderPPM, FounderKey: s.Params.FounderKey,
 		DecayPPM: s.DecayPPM, D: d, Use: use, NextDecayPPM: n.DecayPPM,
 	}
@@ -443,6 +456,38 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	b.Header.UTXORoot = utxoRoot(n.UTXOs)
 	n.Tip = b.Header.Hash()
 	return b, n, nil
+}
+
+// MaxEvidencePerBlock bounds the evidence in one block.
+const MaxEvidencePerBlock = 100
+
+// slash validates evidence against the state at height h and destroys the
+// offender's stake and unbonding outputs, returning their value at index d.
+func (s *State) slash(e *Evidence, h int64, d decay.Index, memo decay.Memo) (qlm.Amount, error) {
+	if err := e.Validate(s.Params.ChainID); err != nil {
+		return 0, err
+	}
+	if e.A.Height >= h {
+		return 0, errors.New("evidence is from the future")
+	}
+	if e.A.Height < h-s.Params.UnbondingBlocks {
+		return 0, errors.New("evidence is older than the unbonding period")
+	}
+	if _, done := s.Punished[e.id()]; done {
+		return 0, errors.New("already slashed for this equivocation")
+	}
+	var amt qlm.Amount
+	for op, u := range s.UTXOs {
+		if u.Key == e.A.Key && (u.Kind == Stake || u.Kind == Unbonding) {
+			amt += memo.Value(u.Value, u.D, d)
+			delete(s.UTXOs, op)
+		}
+	}
+	if amt == 0 {
+		return 0, errors.New("offender has no stake left to slash")
+	}
+	s.Punished[e.id()] = h
+	return amt, nil
 }
 
 // MaxClaimsPerBlock bounds the after-the-fact claims in one block.
@@ -507,6 +552,7 @@ func (s *State) checkTx(tx *Tx, h int64, d decay.Index, memo decay.Memo) (qlm.Am
 	id := tx.ID()
 	seen := map[OutPoint]bool{}
 	var in, out qlm.Amount
+	spendsStake := false
 	for _, inp := range tx.Inputs {
 		if seen[inp.Prev] {
 			return 0, errors.New("input spent twice")
@@ -519,13 +565,37 @@ func (s *State) checkTx(tx *Tx, h int64, d decay.Index, memo decay.Memo) (qlm.Am
 		if !qlm.Verify(u.Key, id, inp.Sig) {
 			return 0, fmt.Errorf("bad signature on input %s:%d", inp.Prev.Tx, inp.Prev.Index)
 		}
+		switch u.Kind {
+		case Stake:
+			spendsStake = true
+		case Unbonding:
+			if h <= u.Until {
+				return 0, fmt.Errorf("input %s:%d is unbonding until height %d", inp.Prev.Tx, inp.Prev.Index, u.Until)
+			}
+		}
 		in += memo.Value(u.Value, u.D, d)
 	}
 	for _, o := range tx.Outputs {
 		if o.Value <= 0 {
 			return 0, errors.New("output value must be positive")
 		}
-		if o.Kind != Plain && o.Kind != Stake {
+		switch o.Kind {
+		case Plain:
+			if spendsStake {
+				return 0, errors.New("stake can only be spent into stake or unbonding outputs")
+			}
+			if o.Until != 0 {
+				return 0, errors.New("only unbonding outputs have an until height")
+			}
+		case Stake:
+			if o.Until != 0 {
+				return 0, errors.New("only unbonding outputs have an until height")
+			}
+		case Unbonding:
+			if o.Until < h+s.Params.UnbondingBlocks {
+				return 0, fmt.Errorf("unbonding must last until at least height %d", h+s.Params.UnbondingBlocks)
+			}
+		default:
 			return 0, errors.New("unknown output kind")
 		}
 		if _, err := schnorr.ParsePubKey(o.Key[:]); err != nil {
@@ -549,10 +619,26 @@ func (s *State) Apply(b *Block, claims Claims) (*State, error) {
 	if b.Header.Height != s.Height+1 || b.Header.Prev != s.Tip {
 		return nil, errors.New("block does not extend the tip")
 	}
-	if b.Header.Producer != s.Proposer() {
+	n, err := s.Validate(b, claims)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.CheckCommit(n.Tip, b.CommitRound, b.Votes); err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+// Validate checks everything about a block except its votes, and returns
+// the state after it. Validators run it on a proposal before voting for it.
+func (s *State) Validate(b *Block, claims Claims) (*State, error) {
+	if b.Header.Height != s.Height+1 || b.Header.Prev != s.Tip {
+		return nil, errors.New("block does not extend the tip")
+	}
+	if b.Header.Round < 0 || b.Header.Producer != s.ProposerAt(b.Header.Round) {
 		return nil, errors.New("block produced out of turn")
 	}
-	want, n, err := s.Build(Proposal{b.Header.Time, b.Header.Producer, b.Header.BTCHeight, b.Txs, b.Claims}, claims, true)
+	want, n, err := s.Build(Proposal{b.Header.Time, b.Header.Producer, b.Header.BTCHeight, b.Txs, b.Claims, b.Evidence, b.Header.Round}, claims, true)
 	if err != nil {
 		return nil, err
 	}
@@ -562,41 +648,7 @@ func (s *State) Apply(b *Block, claims Claims) (*State, error) {
 	if want.Header.Hash() != b.Header.Hash() {
 		return nil, errors.New("header does not match the ledger")
 	}
-	if err := s.CheckVotes(n.Tip, b.Votes); err != nil {
-		return nil, err
-	}
 	return n, nil
-}
-
-// CheckVotes requires signatures from more than two thirds of stake, or from
-// the bootstrap key while there is no stake.
-func (s *State) CheckVotes(hash qlm.Hash, votes []Vote) error {
-	vs := s.Validators()
-	stake := map[qlm.PubKey]qlm.Amount{}
-	var total qlm.Amount
-	for _, v := range vs {
-		stake[v.Key] = v.Stake
-		total += v.Stake
-	}
-	if total == 0 {
-		stake[s.Params.Bootstrap] = 1
-		total = 1
-	}
-	var signed qlm.Amount
-	counted := map[qlm.PubKey]bool{}
-	for _, v := range votes {
-		if counted[v.Key] || stake[v.Key] == 0 || !qlm.Verify(v.Key, hash, v.Sig) {
-			continue
-		}
-		counted[v.Key] = true
-		signed += stake[v.Key]
-	}
-	lhs := new(big.Int).Mul(big.NewInt(3), big.NewInt(int64(signed)))
-	rhs := new(big.Int).Mul(big.NewInt(2), big.NewInt(int64(total)))
-	if lhs.Cmp(rhs) <= 0 {
-		return fmt.Errorf("votes carry %d of %d stake, need more than two thirds", signed, total)
-	}
-	return nil
 }
 
 // mulDiv computes floor(a*b/c) without overflow. It returns 0 when c is 0.

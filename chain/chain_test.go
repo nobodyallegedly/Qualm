@@ -32,6 +32,7 @@ func newHarnessRule(t *testing.T, founderPPM uint32, founder qlm.PubKey, rule de
 	p := DefaultParams()
 	p.ChainID = "qualm-test"
 	p.ClaimDepth = 3
+	p.UnbondingBlocks = 10
 	p.BTCStartHeight = 30 - 2
 	p.FounderPPM, p.FounderKey = founderPPM, founder
 	p.Decay = rule
@@ -57,7 +58,7 @@ func (h *harness) nextWith(producer qlm.PrivKey, txs []Tx, claims []btc.InputCla
 		h.t.Fatal(err)
 	}
 	target := min(h.ix.Final(), h.s.BTCHeight+h.s.Params.MaxBTCBlocksPerBlock)
-	b, _, err := h.s.Build(Proposal{h.s.Time + 60, producer.PubKey(), target, txs, claims}, h.ix, false)
+	b, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: producer.PubKey(), BTCHeight: target, Txs: txs, Claims: claims}, h.ix, false)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func (h *harness) nextWith(producer qlm.PrivKey, txs []Tx, claims []btc.InputCla
 func (h *harness) checkInvariant() {
 	h.t.Helper()
 	s := h.s
-	if s.Supply != s.Totals.Minted+s.Totals.Founder-s.Totals.Fees {
+	if s.Supply != s.Totals.Minted+s.Totals.Founder-s.Totals.Fees-s.Totals.Slashed {
 		h.t.Fatalf("supply %d != minted %d + founder %d - fees %d", s.Supply, s.Totals.Minted, s.Totals.Founder, s.Totals.Fees)
 	}
 	if s.Totals.Decayed != s.Totals.Rebates+s.Totals.Remainder {
@@ -215,7 +216,7 @@ func TestWashTradingLosesAtLeastHalfTheFee(t *testing.T) {
 		}
 		tx.Sign(h.boot, h.owner)
 		// Counterfactual: the same block without the trade.
-		quiet, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), h.s.BTCHeight, nil, nil}, h.ix, true)
+		quiet, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: h.boot.PubKey(), BTCHeight: h.s.BTCHeight, Txs: nil, Claims: nil}, h.ix, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +240,7 @@ func TestValidatorRejectsTamperedBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := min(h.ix.Final(), h.s.BTCHeight+h.s.Params.MaxBTCBlocksPerBlock)
-	b, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), target, nil, nil}, h.ix, false)
+	b, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: h.boot.PubKey(), BTCHeight: target, Txs: nil, Claims: nil}, h.ix, false)
 	if err != nil || len(b.Mints) != 1 {
 		t.Fatalf("setup: %v %d", err, len(b.Mints))
 	}
@@ -307,7 +308,7 @@ func TestStakeTakesOverFromBootstrap(t *testing.T) {
 		t.Fatal("the only staker should propose")
 	}
 	// The bootstrap key can no longer produce.
-	b, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), h.s.BTCHeight, nil, nil}, h.ix, true)
+	b, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: h.boot.PubKey(), BTCHeight: h.s.BTCHeight, Txs: nil, Claims: nil}, h.ix, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +333,7 @@ func TestDoubleSpendAndBadSignatureRejected(t *testing.T) {
 	steal := Tx{RebateTo: mallory.PubKey(), Inputs: []Input{{Prev: ops[0]}},
 		Outputs: []Output{{Value: bal - 10, Key: mallory.PubKey()}}}
 	steal.Inputs[0].Sig = mallory.Sign(steal.ID())
-	if _, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), h.s.BTCHeight, []Tx{steal}, nil}, h.ix, true); err == nil {
+	if _, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: h.boot.PubKey(), BTCHeight: h.s.BTCHeight, Txs: []Tx{steal}, Claims: nil}, h.ix, true); err == nil {
 		t.Fatal("accepted a forged signature")
 	}
 	pay := func(to qlm.PubKey) Tx {
@@ -346,7 +347,7 @@ func TestDoubleSpendAndBadSignatureRejected(t *testing.T) {
 	}
 	tooMuch := Tx{RebateTo: alice.PubKey(), Inputs: []Input{{Prev: ops[0]}}, Outputs: []Output{{Value: bal, Key: alice.PubKey()}}}
 	tooMuch.Sign(alice, h.owner)
-	if _, _, err := h.s.Build(Proposal{h.s.Time + 60, h.boot.PubKey(), h.s.BTCHeight, []Tx{tooMuch}, nil}, h.ix, true); err == nil {
+	if _, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: h.boot.PubKey(), BTCHeight: h.s.BTCHeight, Txs: []Tx{tooMuch}, Claims: nil}, h.ix, true); err == nil {
 		t.Fatal("accepted a spend of an already-spent output")
 	}
 }
