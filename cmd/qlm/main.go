@@ -11,12 +11,12 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/nobodyallegedly/qualm/btc"
 	"github.com/nobodyallegedly/qualm/chain"
 	"github.com/nobodyallegedly/qualm/qlm"
+	"github.com/nobodyallegedly/qualm/wallet"
 )
 
 const usage = `qlm: a command-line wallet for Qualm
@@ -215,38 +215,14 @@ func send(args []string, stake bool) error {
 	if err != nil {
 		return err
 	}
-	// Spend plain outputs, largest first, until amount + fee + a margin for
-	// decay before inclusion is covered.
-	sort.Slice(v.UTXOs, func(i, j int) bool { return v.UTXOs[i].Value > v.UTXOs[j].Value })
-	const window = 60 // blocks the transaction stays valid
-	tx := chain.Tx{RebateTo: k.PubKey(), Expiry: v.Height + window}
-	owners := map[chain.OutPoint]bool{}
-	var in qlm.Amount
-	need := func() qlm.Amount { return amount + fee + in*window/10_000_000 + 1 }
-	for _, u := range v.UTXOs {
-		if in >= need() {
-			break
-		}
-		if u.Kind != chain.Plain {
-			continue
-		}
-		tx.Inputs = append(tx.Inputs, chain.Input{Prev: u.OutPoint})
-		owners[u.OutPoint] = true
-		in += u.Value
+	utxos := make([]wallet.UTXO, len(v.UTXOs))
+	for i, u := range v.UTXOs {
+		utxos[i] = wallet.UTXO{OutPoint: u.OutPoint, Kind: u.Kind, Value: u.Value}
 	}
-	if in < need() {
-		return fmt.Errorf("balance %s QLM is not enough for %s QLM plus a %s QLM fee", in, amount, fee)
+	tx, err := wallet.Send(k, utxos, v.Height, dest, amount, fee, *asStake)
+	if err != nil {
+		return err
 	}
-	kind := chain.Plain
-	if *asStake {
-		kind = chain.Stake
-	}
-	tx.Outputs = append(tx.Outputs, chain.Output{Value: amount, Key: dest, Kind: kind})
-	// The decay margin returns as fee if unused; it is a few millionths.
-	if change := in - need() + 1; change > 0 {
-		tx.Outputs = append(tx.Outputs, chain.Output{Value: change, Key: k.PubKey()})
-	}
-	tx.Sign(k, func(op chain.OutPoint) (qlm.PubKey, bool) { return k.PubKey(), owners[op] })
 	var res struct {
 		ID  qlm.Hash   `json:"id"`
 		Fee qlm.Amount `json:"fee_if_next"`
