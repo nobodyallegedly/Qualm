@@ -57,7 +57,7 @@ func (h *harness) nextWith(producer qlm.PrivKey, txs []Tx, claims []btc.InputCla
 	if err := h.ix.Sync(context.Background()); err != nil {
 		h.t.Fatal(err)
 	}
-	target := min(h.ix.Final(), h.s.BTCHeight+h.s.Params.MaxBTCBlocksPerBlock)
+	target := max(h.s.BTCHeight, min(h.ix.Final(), h.s.BTCHeight+h.s.Params.MaxBTCBlocksPerBlock))
 	b, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: producer.PubKey(), BTCHeight: target, Txs: txs, Claims: claims}, h.ix, false)
 	if err != nil {
 		h.t.Fatal(err)
@@ -248,7 +248,7 @@ func TestValidatorRejectsTamperedBlocks(t *testing.T) {
 	if err := h.ix.Sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	target := min(h.ix.Final(), h.s.BTCHeight+h.s.Params.MaxBTCBlocksPerBlock)
+	target := max(h.s.BTCHeight, min(h.ix.Final(), h.s.BTCHeight+h.s.Params.MaxBTCBlocksPerBlock))
 	b, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: h.boot.PubKey(), BTCHeight: target, Txs: nil, Claims: nil}, h.ix, false)
 	if err != nil || len(b.Mints) != 1 {
 		t.Fatalf("setup: %v %d", err, len(b.Mints))
