@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
@@ -78,6 +79,10 @@ type Totals struct {
 	Rebates   qlm.Amount `json:"rebates"`
 	Remainder qlm.Amount `json:"remainder"`
 	BTCFees   int64      `json:"btc_fees_claimed"` // sats of Bitcoin fee claimed, before the cap
+	// MintedNominal is what Minted would have been without decay from
+	// origin: the capped fees claimed, in pangs. The difference was never
+	// created.
+	MintedNominal qlm.Amount `json:"minted_nominal"`
 	// MintedHalfEmpty is the part of Minted claimed from Bitcoin blocks less
 	// than half full, where the cap is weakest.
 	MintedHalfEmpty qlm.Amount `json:"minted_half_empty"`
@@ -118,6 +123,9 @@ type State struct {
 	// window is four weeks, so these sum to exactly the window.
 	WeekDestroyed qlm.Amount
 	PastDestroyed [3]qlm.Amount
+	// Segments are the decay rates in force since genesis, one per weekly
+	// update, for decaying claimed fees from their origin.
+	Segments []RateSegment
 }
 
 // Genesis returns the genesis block and the state after it. The genesis
@@ -135,6 +143,7 @@ func Genesis(p Params) (*State, *Block) {
 		UTXOs: map[OutPoint]*UTXO{}, Claimed: map[chainhash.Hash]ClaimRecord{},
 		ClaimedInputs: map[btc.InputRef]ClaimRecord{}, Punished: map[evidenceKey]int64{},
 		DecayPPM: p.Decay.CeilingPPM, Lambda: decay.Lambda(p.Decay.CeilingPPM),
+		Segments: []RateSegment{{Height: 1, Time: p.GenesisTime, Lambda: decay.Lambda(p.Decay.CeilingPPM)}},
 	}
 	return s, b
 }
@@ -318,22 +327,30 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	}
 
 	// 3. Mints for every in-transaction claim in the Bitcoin blocks passed.
-	var minted, founder qlm.Amount
+	var minted, founder, nominal qlm.Amount
 	for bh := s.BTCHeight + 1; bh <= p.BTCHeight; bh++ {
 		sc, ok := claims.Get(bh)
 		if !ok {
 			return nil, nil, fmt.Errorf("bitcoin block %d missing from index", bh)
 		}
+		var mtp int64
+		if len(sc.Claims) > 0 {
+			var err error
+			if mtp, err = MedianTimePast(claims, bh); err != nil {
+				return nil, nil, err
+			}
+		}
 		for _, f := range sc.Claims {
 			if _, dup := n.Claimed[f.Txid]; dup {
 				continue
 			}
-			m := Mint{Claim: f, Reference: claims.ReferenceRate(f.BTCHeight)}
+			m := Mint{Claim: f, Reference: claims.ReferenceRate(f.BTCHeight), Origin: mtp}
 			m.Cap = qlm.Amount(btc.Cap(f.VSize, m.Reference))
-			m.Amount = min(qlm.Amount(f.Fee), m.Cap)
+			m.Nominal = min(qlm.Amount(f.Fee), m.Cap)
 			if _, err := schnorr.ParsePubKey(f.Key[:]); err != nil {
-				m.Amount = 0 // the claim names no spendable key; it is used up
+				m.Nominal = 0 // the claim names no spendable key; it is used up
 			}
+			m.Amount = s.originValue(m.Nominal, mtp, d)
 			if !s.Params.FounderKey.IsZero() {
 				m.Founder = mulDiv(m.Amount, qlm.Amount(s.Params.FounderPPM), 1_000_000)
 			}
@@ -347,6 +364,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 			n.Claimed[f.Txid] = ClaimRecord{h, id}
 			n.Totals.BTCFees += f.Fee
 			minted += m.Amount
+			nominal += m.Nominal
 			founder += m.Founder
 			if f.BlockWeight*2 < btc.MaxBlockWeight {
 				n.Totals.MintedHalfEmpty += m.Amount
@@ -358,7 +376,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	// 3b. After-the-fact claims on single inputs, proven by BIP-322.
 	for i := range p.Claims {
 		c := &p.Claims[i]
-		m, err := n.checkClaim(c, claims, p.BTCHeight)
+		m, err := s.checkClaim(c, claims, p.BTCHeight, d)
 		if err != nil {
 			if strict {
 				return nil, nil, fmt.Errorf("claim %d: %w", i, err)
@@ -378,6 +396,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 			n.Totals.MintedHalfEmpty += m.Amount
 		}
 		minted += m.Amount
+		nominal += m.Nominal
 		founder += m.Founder
 		b.Claims = append(b.Claims, *c)
 		b.InputMints = append(b.InputMints, *m)
@@ -412,6 +431,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	n.Totals.Slashed += slashed
 	n.Height, n.Time, n.BTCHeight = h, p.Time, p.BTCHeight
 	n.Totals.Minted += minted
+	n.Totals.MintedNominal += nominal
 	n.Totals.Founder += founder
 	n.Totals.Fees += feeTotal
 	n.Totals.Decayed += pot
@@ -431,6 +451,8 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		n.LastUse = use
 		n.DecayPPM = s.Params.Decay.Next(s.DecayPPM, use)
 		n.Lambda = decay.Lambda(n.DecayPPM)
+		// A new slice: sibling proposals at this height must not share one.
+		n.Segments = append(slices.Clip(s.Segments), RateSegment{Height: h + 1, Time: p.Time, D: d, Lambda: n.Lambda})
 	}
 
 	var staked, check qlm.Amount
@@ -448,7 +470,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		ChainID: s.Params.ChainID, Height: h, Prev: s.Tip, Time: p.Time,
 		BTCHeight: p.BTCHeight, Producer: p.Producer,
 		Pot: pot, Rebates: rebates, Remainder: remainder, Fees: feeTotal,
-		Minted: minted, Founder: founder, Supply: n.Supply, Staked: staked, Slashed: slashed, Round: p.Round,
+		Minted: minted, MintedNominal: nominal, Founder: founder, Supply: n.Supply, Staked: staked, Slashed: slashed, Round: p.Round,
 		FounderPPM: s.Params.FounderPPM, FounderKey: s.Params.FounderKey,
 		DecayPPM: s.DecayPPM, D: d, Use: use, NextDecayPPM: n.DecayPPM,
 	}
@@ -500,7 +522,7 @@ const MaxClaimsPerBlock = 200
 // A claim's transaction must be in a Bitcoin block at or below btcHeight,
 // the height the block has processed Bitcoin through, so the depth rule
 // depends on the chain and not on how far a validator's own node has synced.
-func (s *State) checkClaim(c *btc.InputClaim, claims Claims, btcHeight int64) (*InputMint, error) {
+func (s *State) checkClaim(c *btc.InputClaim, claims Claims, btcHeight int64, d decay.Index) (*InputMint, error) {
 	if claims == nil {
 		return nil, errors.New("no view of Bitcoin")
 	}
@@ -523,7 +545,11 @@ func (s *State) checkClaim(c *btc.InputClaim, claims Claims, btcHeight int64) (*
 	m := &InputMint{Ref: v.Ref, BTCHeight: v.Height, Fee: v.Fee, VSize: v.VSize,
 		InputValue: v.InputValue, TotalIn: v.TotalIn, Key: c.Key, Reference: claims.ReferenceRate(v.Height)}
 	m.Cap = qlm.Amount(btc.Cap(v.VSize, m.Reference))
-	m.Amount = mulDiv(min(qlm.Amount(v.Fee), m.Cap), qlm.Amount(v.InputValue), qlm.Amount(v.TotalIn))
+	m.Nominal = mulDiv(min(qlm.Amount(v.Fee), m.Cap), qlm.Amount(v.InputValue), qlm.Amount(v.TotalIn))
+	if m.Origin, err = MedianTimePast(claims, v.Height); err != nil {
+		return nil, err
+	}
+	m.Amount = s.originValue(m.Nominal, m.Origin, d)
 	if !s.Params.FounderKey.IsZero() {
 		m.Founder = mulDiv(m.Amount, qlm.Amount(s.Params.FounderPPM), 1_000_000)
 	}
@@ -533,7 +559,12 @@ func (s *State) checkClaim(c *btc.InputClaim, claims Claims, btcHeight int64) (*
 // CheckClaim validates an after-the-fact claim for the next block and
 // returns what it would mint.
 func (s *State) CheckClaim(c *btc.InputClaim, claims Claims) (*InputMint, error) {
-	return s.checkClaim(c, claims, s.BTCHeight)
+	return s.checkClaim(c, claims, s.BTCHeight, s.D.Add(s.Lambda))
+}
+
+// originValue decays a claimed fee from its Bitcoin median time t to index d.
+func (s *State) originValue(nominal qlm.Amount, t int64, d decay.Index) qlm.Amount {
+	return OriginValue(nominal, s.Segments, s.Params.GenesisTime, decay.Lambda(s.Params.Decay.CeilingPPM), t, d)
 }
 
 // checkTx validates a transaction against the state at height h and decay

@@ -1,0 +1,62 @@
+[
+  {
+    "label": "2010-07-17",
+    "genesis_time": 1798243200,
+    "ceiling_ppm": 2300,
+    "lambda_q64": 4213926384002,
+    "mtp": 1279324800,
+    "claim_height": 1,
+    "nominal": 10000000,
+    "pre_blocks": 8648640,
+    "owed_q64": "36444736495661441282",
+    "value": 1386679
+  },
+  {
+    "label": "2017-12-22",
+    "genesis_time": 1798243200,
+    "ceiling_ppm": 2300,
+    "lambda_q64": 4213926384002,
+    "mtp": 1513900800,
+    "claim_height": 1,
+    "nominal": 10000000,
+    "pre_blocks": 4739040,
+    "owed_q64": "19969969904767222082",
+    "value": 3387224
+  },
+  {
+    "label": "2024-04-20",
+    "genesis_time": 1798243200,
+    "ceiling_ppm": 2300,
+    "lambda_q64": 4213926384002,
+    "mtp": 1713571200,
+    "claim_height": 1,
+    "nominal": 10000000,
+    "pre_blocks": 1411200,
+    "owed_q64": "5946697127030006402",
+    "value": 7244293
+  },
+  {
+    "label": "genesis day",
+    "genesis_time": 1798243200,
+    "ceiling_ppm": 2300,
+    "lambda_q64": 4213926384002,
+    "mtp": 1798243200,
+    "claim_height": 1,
+    "nominal": 10000000,
+    "pre_blocks": 0,
+    "owed_q64": "4213926384002",
+    "value": 9999997
+  },
+  {
+    "label": "one minute before genesis",
+    "genesis_time": 1798243200,
+    "ceiling_ppm": 2300,
+    "lambda_q64": 4213926384002,
+    "mtp": 1798243140,
+    "claim_height": 1,
+    "nominal": 10000000,
+    "pre_blocks": 1,
+    "owed_q64": "8427852768004",
+    "value": 9999995
+  }
+]
