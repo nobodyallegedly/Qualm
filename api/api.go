@@ -36,6 +36,7 @@ func New(n *node.Node, dev *btc.Mock) *Server {
 	s.mux.HandleFunc("GET /v1/status", s.status)
 	s.mux.HandleFunc("GET /v1/params", s.params)
 	s.mux.HandleFunc("GET /v1/supply", s.supply)
+	s.mux.HandleFunc("GET /v1/decay", s.decay)
 	s.mux.HandleFunc("GET /v1/blocks", s.blocks)
 	s.mux.HandleFunc("GET /v1/blocks/{id}", s.block)
 	s.mux.HandleFunc("GET /v1/txs/{id}", s.tx)
@@ -89,6 +90,8 @@ func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
 		"utxos":           len(st.UTXOs),
 		"min_relay_fee":   node.MinRelayFee,
 		"blocks_per_week": decay.BlocksPerWeek,
+		"decay_ppm":       st.DecayPPM,
+		"decay_percent":   decay.Percent(st.DecayPPM) + " a week",
 	})
 }
 
@@ -115,11 +118,47 @@ func (s *Server) supply(w http.ResponseWriter, _ *http.Request) {
 		"rebates":        t.Rebates,
 		"remainder":      t.Remainder,
 		"staked":         staked,
+		// The share of minted QLM claimed from Bitcoin blocks less than half
+		// full, where the cap is weakest.
+		"minted_half_empty":       t.MintedHalfEmpty,
+		"minted_half_empty_share": share(t.MintedHalfEmpty, t.Minted),
+		"decay_ppm":               st.DecayPPM,
 		"sources": map[string]any{
 			"bitcoin": map[string]any{"fees_claimed_sats": t.BTCFees, "minted": t.Minted},
 			// Accepted at one pang per grain once Scruple specifies its fees.
 			"scruple": map[string]any{"fees_claimed_grains": 0, "minted": 0},
 		},
+	})
+}
+
+func share(a, b qlm.Amount) float64 {
+	if b == 0 {
+		return 0
+	}
+	return float64(a) / float64(b)
+}
+
+// decay reports the adaptive decay rate and how it was set.
+func (s *Server) decay(w http.ResponseWriter, _ *http.Request) {
+	st := s.n.State()
+	r := st.Params.Decay
+	next := (st.Height/decay.BlocksPerWeek + 1) * decay.BlocksPerWeek
+	yearFactor := float64(st.ValueInAYear(&chain.UTXO{Output: chain.Output{Value: qlm.PangsPerQLM}, D: st.D})) / float64(qlm.PangsPerQLM)
+	writeJSON(w, 200, map[string]any{
+		"height":          st.Height,
+		"rate_ppm":        st.DecayPPM,
+		"rate":            decay.Percent(st.DecayPPM) + " a week",
+		"annual_loss":     1 - yearFactor,
+		"lambda_q64":      strconv.FormatUint(st.Lambda, 10),
+		"index_q64":       st.D,
+		"index_nats":      st.D.Float(),
+		"last_use_ppm":    st.LastUse,
+		"target_rate_ppm": r.Target(st.LastUse),
+		"next_update":     next,
+		"rule":            r,
+		"window_blocks":   decay.Window,
+		"blocks_per_week": decay.BlocksPerWeek,
+		"blocks_per_year": decay.BlocksPerYear,
 	})
 }
 
@@ -234,9 +273,9 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 		if u.Key != k {
 			continue
 		}
-		v := u.ValueAt(st.Height)
+		v := st.Value(u)
 		bal += v
-		year += u.ValueAt(st.Height + BlocksPerYear)
+		year += st.ValueInAYear(u)
 		if u.Kind == chain.Stake {
 			staked += v
 		}

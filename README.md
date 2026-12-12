@@ -59,12 +59,23 @@ To claim a real transaction's fee, add the output printed by
 
 ## Consensus rules as implemented
 
-* **Decay.** An output created at height h₀ with value v₀ is worth
-  `floor(v₀ · F(h − h₀) / 2⁶⁴)` at height h, where `F` is 0.999^(age/10,080)
-  in Q64, computed by truncating Q128 square-and-multiply of the constants
-  0.999 and 0.999^(1/10,080) (see `decay/decay.go`). Value is always computed
-  from v₀, so rounding never compounds. Spending resets nothing: new outputs
-  start from the inputs' decayed value. Outputs worth 0 pangs are removed.
+* **Decay.** The weekly rate d is adaptive, in integer ppm: floor 500
+  (0.05%), ceiling 2,300 (0.23%), starting at the ceiling. At every height
+  that is a multiple of 10,080, nodes take B, the fees destroyed net of
+  rebates over the last min(40,320, h) blocks, and A, the supply after the
+  block, and compute u = floor(B × 525,960 × 10⁶ / (A × min(40,320, h))),
+  or 0 if A is 0. The target is 2,300 − floor(1,800 × min(u, 100,000) /
+  100,000); the new rate is the target clamped to the old rate ± 100, then to
+  [500, 2,300], and applies from the next block. Each block adds
+  λ = −ln(1 − d/10⁶) / 10,080 (Q64 nats) to the decay index D. An output
+  stores v₀ and D at creation and is worth floor(v₀ · e^−(D − D₀)). The
+  logarithm and exponential are integer procedures specified in
+  `decay/decay.go`; `decay/testdata/vectors.json` pins them, and
+  `decay/testdata/check_vectors.py` checks those vectors against 80-digit
+  decimal arithmetic. A rule with floor = ceiling is the fixed-rate special
+  case; the original 0.1%-a-week tests run on it. Spending resets nothing,
+  and outputs worth 0 pangs are removed. Headers print the rate applied, D,
+  the measured use at weekly updates, and the next rate.
 * **Pot.** The pot of block h is the total value of all outputs at h − 1 minus
   their total at h. Rounding residue and removed dust are in it by
   construction.
@@ -100,7 +111,8 @@ All amounts are integer pangs (1 QLM = 100,000,000 pangs). CORS is open.
 |---|---|
 | `GET /v1/status` | Height, tip, next proposer, Bitcoin heights, supply |
 | `GET /v1/params` | Genesis parameters |
-| `GET /v1/supply` | In existence, minted, founder, fees destroyed, decayed, rebates, remainder, staked; Bitcoin and Scruple columns |
+| `GET /v1/supply` | In existence, minted, founder, fees destroyed, decayed, rebates, remainder, staked, the share minted from Bitcoin blocks less than half full, the decay rate; Bitcoin and Scruple columns |
+| `GET /v1/decay` | Current weekly rate, annual loss at that rate, λ, D, last measured use, target, next update |
 | `GET /v1/blocks?before=&limit=` | Recent headers |
 | `GET /v1/blocks/{height or hash}` | A block with its txids, per-tx fees and rebates |
 | `GET /v1/txs/{id}` | Included (with fee and rebate) or pending |
@@ -140,7 +152,7 @@ inputs per block of delay, so wallets leave a margin and may set `expiry`.
 go test ./...
 ```
 
-They cover decay against floating point over decades, the cap, the founder
+They cover the decay vectors, the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the founder
 share, rebates and destroyed fees, wash trading losing at least half its fee,
 dust removal, stake taking over from the bootstrap key, forged signatures,
 double spends, tampered blocks (skipped claims, inflated settlement, missing

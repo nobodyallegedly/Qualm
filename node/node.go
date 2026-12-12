@@ -69,6 +69,9 @@ func New(cfg Config) (*Node, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
+	if err := cfg.Params.Decay.Validate(); err != nil {
+		return nil, fmt.Errorf("genesis: %w", err)
+	}
 	if cfg.Interval == 0 {
 		cfg.Interval = time.Duration(cfg.Params.BlockSeconds) * time.Second
 	}

@@ -23,8 +23,11 @@ type Found struct {
 	Fee       int64          `json:"fee"`
 	VSize     int64          `json:"vsize"`
 	Key       qlm.PubKey     `json:"key"`
-	Proof     ProvenTx       `json:"proof"`
-	Coinbase  ProvenTx       `json:"coinbase"`
+	// BlockWeight is the weight of the Bitcoin block the claim is in. The
+	// cap is weakest in blocks less than half full.
+	BlockWeight int64    `json:"block_weight"`
+	Proof       ProvenTx `json:"proof"`
+	Coinbase    ProvenTx `json:"coinbase"`
 }
 
 // Scanned is what the index keeps for each Bitcoin block once it is buried
@@ -119,6 +122,7 @@ func Scan(b *Block) (*Scanned, error) {
 	if err != nil {
 		return nil, err
 	}
+	weight := BlockWeight(b)
 	var coinbase *ProvenTx
 	for i, tx := range b.Txs {
 		if i == 0 {
@@ -137,7 +141,7 @@ func Scan(b *Block) (*Scanned, error) {
 			coinbase = &cb
 		}
 		s.Claims = append(s.Claims, Found{
-			Txid: tx.TxHash(), BTCHeight: b.Height, Fee: fee, VSize: VSize(tx), Key: key,
+			Txid: tx.TxHash(), BTCHeight: b.Height, Fee: fee, VSize: VSize(tx), Key: key, BlockWeight: weight,
 			Proof: Prove(b, i), Coinbase: *coinbase,
 		})
 	}

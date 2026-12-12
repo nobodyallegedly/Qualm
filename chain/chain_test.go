@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nobodyallegedly/qualm/btc"
+	"github.com/nobodyallegedly/qualm/decay"
 	"github.com/nobodyallegedly/qualm/qlm"
 	"github.com/nobodyallegedly/qualm/store"
 )
@@ -18,7 +19,13 @@ type harness struct {
 	blocks []*Block
 }
 
+// newHarness runs the original tests on a fixed 0.1%-a-week rule: the
+// adaptive rule's special case in which d never moves.
 func newHarness(t *testing.T, founderPPM uint32, founder qlm.PubKey) *harness {
+	return newHarnessRule(t, founderPPM, founder, decay.Fixed(1000))
+}
+
+func newHarnessRule(t *testing.T, founderPPM uint32, founder qlm.PubKey, rule decay.Rule) *harness {
 	t.Helper()
 	m := btc.NewMock(30, 1000) // background traffic at 1,000 sat/vB
 	db, _ := store.Open("")
@@ -27,6 +34,7 @@ func newHarness(t *testing.T, founderPPM uint32, founder qlm.PubKey) *harness {
 	p.ClaimDepth = 3
 	p.BTCStartHeight = 30 - 2
 	p.FounderPPM, p.FounderKey = founderPPM, founder
+	p.Decay = rule
 	boot := qlm.NewPrivKey()
 	p.Bootstrap = boot.PubKey()
 	ix, err := btc.NewIndex(m, db, 0, p.ClaimDepth)
@@ -91,7 +99,7 @@ func (h *harness) outputsOf(k qlm.PubKey) (ops []OutPoint, total qlm.Amount) {
 	for op, u := range h.s.UTXOs {
 		if u.Key == k {
 			ops = append(ops, op)
-			total += u.ValueAt(h.s.Height)
+			total += h.s.Value(u)
 		}
 	}
 	sortOutPoints(ops)

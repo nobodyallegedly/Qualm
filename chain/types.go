@@ -8,6 +8,7 @@ import (
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 
 	"github.com/nobodyallegedly/qualm/btc"
+	"github.com/nobodyallegedly/qualm/decay"
 	"github.com/nobodyallegedly/qualm/qlm"
 )
 
@@ -145,6 +146,14 @@ type Header struct {
 
 	FounderPPM uint32     `json:"founder_ppm"` // φ, in millionths, printed even when zero
 	FounderKey qlm.PubKey `json:"founder_key"`
+
+	DecayPPM uint32      `json:"decay_ppm"` // weekly decay rate applied in this block
+	D        decay.Index `json:"d"`         // decay index after this block, in 2⁻⁶⁴ nats
+	// Use is u, fees destroyed net of rebates as ppm of supply a year,
+	// measured at this block if it is a weekly update and 0 otherwise.
+	Use uint64 `json:"use_ppm"`
+	// NextDecayPPM is the rate from the next block on.
+	NextDecayPPM uint32 `json:"next_decay_ppm"`
 }
 
 // Hash is the block hash.
@@ -163,6 +172,11 @@ func (h *Header) Hash() qlm.Hash {
 	}
 	w.U32(h.FounderPPM)
 	w.Fixed(h.FounderKey[:])
+	w.U32(h.DecayPPM)
+	w.U64(h.D.Int)
+	w.U64(h.D.Frac)
+	w.U64(h.Use)
+	w.U32(h.NextDecayPPM)
 	return qlm.TaggedHash("QLM/header", w.B)
 }
 
@@ -219,10 +233,12 @@ func (b *Block) BodyRoot() qlm.Hash {
 	return qlm.TaggedHash("QLM/body", w.B)
 }
 
-// UTXO is an unspent output with the height it was created at.
+// UTXO is an unspent output with the height it was created at and the decay
+// index D at that height. Its value at a later index D' is v₀·e^−(D'−D).
 type UTXO struct {
 	Output
-	Height int64 `json:"height"`
+	Height int64       `json:"height"`
+	D      decay.Index `json:"d"`
 }
 
 // utxoRoot commits to the UTXO set, sorted by outpoint.
@@ -239,6 +255,8 @@ func utxoRoot(set map[OutPoint]*UTXO) qlm.Hash {
 		w.U32(op.Index)
 		encodeOutput(&w, u.Output)
 		w.I64(u.Height)
+		w.U64(u.D.Int)
+		w.U64(u.D.Frac)
 	}
 	return qlm.TaggedHash("QLM/utxos", w.B)
 }
