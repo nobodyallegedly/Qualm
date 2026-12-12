@@ -39,9 +39,19 @@ func (k PubKey) String() string { return k.Address() }
 
 func (k PubKey) Hex() string { return hex.EncodeToString(k[:]) }
 
-func (k PubKey) MarshalText() ([]byte, error) { return []byte(k.Address()), nil }
+// MarshalText encodes the zero key (no key) as an empty string.
+func (k PubKey) MarshalText() ([]byte, error) {
+	if k.IsZero() {
+		return []byte{}, nil
+	}
+	return []byte(k.Address()), nil
+}
 
 func (k *PubKey) UnmarshalText(b []byte) error {
+	if len(b) == 0 {
+		*k = PubKey{}
+		return nil
+	}
 	v, err := ParsePubKey(string(b))
 	if err != nil {
 		return err

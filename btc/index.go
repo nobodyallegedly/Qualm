@@ -48,6 +48,7 @@ type Index struct {
 
 	mu      sync.RWMutex
 	scanned map[int64]*Scanned
+	claims  map[chainhash.Hash]int64 // in-transaction claims by txid
 	next    int64
 }
 
@@ -56,11 +57,11 @@ const bucketBTC = "btc"
 // NewIndex creates an index that scans from start (which should be at least
 // ReferenceWindow blocks before the first height claims are read from).
 func NewIndex(src Source, db *store.DB, start, depth int64) (*Index, error) {
-	ix := &Index{src: src, db: db, Depth: depth, Start: start, scanned: map[int64]*Scanned{}, next: start}
+	ix := &Index{src: src, db: db, Depth: depth, Start: start, scanned: map[int64]*Scanned{}, claims: map[chainhash.Hash]int64{}, next: start}
 	err := db.Each(bucketBTC, func(_, v []byte) bool {
 		s := new(Scanned)
 		if json.Unmarshal(v, s) == nil {
-			ix.scanned[s.Height] = s
+			ix.add(s)
 			if s.Height >= ix.next {
 				ix.next = s.Height + 1
 			}
@@ -99,7 +100,7 @@ func (ix *Index) Sync(ctx context.Context) error {
 			return err
 		}
 		ix.mu.Lock()
-		ix.scanned[h] = s
+		ix.add(s)
 		ix.next = h + 1
 		ix.mu.Unlock()
 	}
@@ -176,4 +177,27 @@ func (ix *Index) ReferenceRate(h int64) int64 {
 		}
 	}
 	return ReferenceRate(meds)
+}
+
+func (ix *Index) add(s *Scanned) {
+	ix.scanned[s.Height] = s
+	for _, c := range s.Claims {
+		ix.claims[c.Txid] = s.Height
+	}
+}
+
+// FindClaim returns an in-transaction claim found in a final block.
+func (ix *Index) FindClaim(txid chainhash.Hash) (Found, bool) {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	h, ok := ix.claims[txid]
+	if !ok {
+		return Found{}, false
+	}
+	for _, c := range ix.scanned[h].Claims {
+		if c.Txid == txid {
+			return c, true
+		}
+	}
+	return Found{}, false
 }

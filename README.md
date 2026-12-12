@@ -1,1 +1,148 @@
 # Qualm
+
+*Make greed legible.*
+
+Reference validator node for Qualm (QLM), as specified in the whitepaper. It is a
+working node: it follows Bitcoin, mints QLM against Bitcoin fees, decays every
+output by age, pays each block's pot back as fee rebates and producer
+remainder, destroys fees, and serves a JSON API for wallets and the explorer.
+
+## Quick start: a devnet
+
+```sh
+go build ./cmd/...
+./qualmd -dev -datadir devnet -interval 5s        # one validator, mock Bitcoin
+./qlm keygen -o alice.key
+./qlm dev-claim -to $(./qlm address -key alice.key) -fee 2000000 -vbytes 50000
+./qlm balance -key alice.key                      # after ~20 blocks of catch-up
+./qlm send -key alice.key -to <address> -amount 0.001
+./qlm supply
+```
+
+`-dev` creates a mock Bitcoin chain of real, serialised transactions (2,116
+blocks of background traffic at 12 sat/vB, so the reference rate is defined),
+a validator key, and a genesis file in the data directory. Everything persists
+across restarts; delete the directory to start over. `dev-claim` pays a mock
+Bitcoin fee with an `OP_RETURN "QLM" <key>` output and buries it 100 blocks
+deep. The mint is capped at the transaction's size times the going rate, so a
+small, overpaying transaction mints little; `-vbytes` makes it bigger.
+
+## Against Bitcoin
+
+```sh
+./qualmd -datadir qualm -genesis genesis.json -key validator.key \
+  -bitcoind http://127.0.0.1:8332 -bitcoind-user qualm   # password in QUALM_BITCOIND_PASS
+```
+
+Validators need their own bitcoind, v25 or later (for `getblock` verbosity 3,
+which reads input values from undo data). It may be pruned. Qualm reads each
+block once, when it is 100 blocks deep, and keeps what it needs in its own
+index: the header, the block's median fee rate and any in-transaction claims.
+Pruning must leave blocks in place until they are 100 deep, and at first start
+the 2,016 blocks before the genesis height must still be there; `prune=8000`
+is ample. Claimants, wallets and light clients never need a Bitcoin node.
+
+To claim a real transaction's fee, add the output printed by
+`qlm opreturn <address>` to it.
+
+## Layout
+
+| Package | What it does |
+|---|---|
+| `qlm` | Amounts (pangs), BIP-340 keys, `qlm1…` bech32m addresses, tagged hashes |
+| `decay` | The decay rule in exact integer arithmetic |
+| `btc` | Fees, median fee rates, the reference rate and cap, claim outputs, Merkle proofs, the Bitcoin index, the bitcoind adapter and the mock chain |
+| `chain` | Transactions, blocks, the UTXO set, the pot, rebates, remainder, mints, proposer selection and votes |
+| `node` | Ledger replay, mempool, block production |
+| `api` | HTTP JSON API |
+| `cmd/qualmd`, `cmd/qlm` | The node and a command-line wallet |
+
+## Consensus rules as implemented
+
+* **Decay.** An output created at height h₀ with value v₀ is worth
+  `floor(v₀ · F(h − h₀) / 2⁶⁴)` at height h, where `F` is 0.999^(age/10,080)
+  in Q64, computed by truncating Q128 square-and-multiply of the constants
+  0.999 and 0.999^(1/10,080) (see `decay/decay.go`). Value is always computed
+  from v₀, so rounding never compounds. Spending resets nothing: new outputs
+  start from the inputs' decayed value. Outputs worth 0 pangs are removed.
+* **Pot.** The pot of block h is the total value of all outputs at h − 1 minus
+  their total at h. Rounding residue and removed dust are in it by
+  construction.
+* **Rebates.** Transaction i receives `min(floor(fᵢ/2), floor(P·fᵢ/F))`,
+  paid to its `rebate_to` key in the block's settlement. The producer receives
+  the rest of the pot. Fees are destroyed.
+* **Ledger check.** Every block asserts that the outputs' value equals
+  supply, and supply always equals minted + founder share − fees destroyed.
+  Both are printed in the header with the pot, rebates, remainder and stake.
+* **Mints.** Each block names the Bitcoin height it has processed claims
+  through, advancing at most 6 Bitcoin blocks per Qualm block. It must mint
+  every `OP_RETURN "QLM" <32-byte key>` claim in the Bitcoin blocks it passes,
+  in order. A validator recomputes these from its own index, so a block that
+  skips one is invalid. The amount is `min(fee, vsize × reference rate)`,
+  where the reference rate is the lower median of the median fee rates (in
+  sat/kvB, rounded down, weighted by vbytes) of the 2,016 preceding non-empty
+  Bitcoin blocks. Each Bitcoin txid mints once. A key that is not a valid
+  BIP-340 point uses up the claim and mints nothing.
+* **Founder share φ.** `founder_ppm` and `founder_key` are genesis
+  parameters printed in every header. The default is zero.
+* **Validation.** A validator rebuilds each block from its proposal (time,
+  producer, Bitcoin height, transactions) and requires an identical header
+  and body, then requires votes from more than two thirds of stake.
+* **Proposers.** Stake-weighted, seeded by the parent hash. While nothing is
+  staked, the genesis `bootstrap` key produces. Stake is an output of kind
+  `stake`, and it decays like any other.
+
+## API
+
+All amounts are integer pangs (1 QLM = 100,000,000 pangs). CORS is open.
+
+| Endpoint | |
+|---|---|
+| `GET /v1/status` | Height, tip, next proposer, Bitcoin heights, supply |
+| `GET /v1/params` | Genesis parameters |
+| `GET /v1/supply` | In existence, minted, founder, fees destroyed, decayed, rebates, remainder, staked; Bitcoin and Scruple columns |
+| `GET /v1/blocks?before=&limit=` | Recent headers |
+| `GET /v1/blocks/{height or hash}` | A block with its txids, per-tx fees and rebates |
+| `GET /v1/txs/{id}` | Included (with fee and rebate) or pending |
+| `POST /v1/txs` | Submit a signed transaction |
+| `GET /v1/addresses/{address}` | Balance now and in a year, stake, UTXOs |
+| `GET /v1/validators` | Stake and share per validator |
+| `GET /v1/claims/{bitcoin txid}` | `minted`, `queued` or `unknown` |
+| `GET /v1/bitcoin` | Final and processed Bitcoin heights, current reference rate |
+| `GET /v1/events` | Server-sent events, one per block |
+| `POST /dev/bitcoin/pay`, `POST /dev/bitcoin/mine` | Devnet only |
+
+A transaction's id is the BIP-340 tagged hash `QLM/tx` of its canonical
+encoding without signatures (see `chain.Tx.ID`), and each input signs that id
+with the key of the output it spends. The fee is implicit: the inputs'
+decayed value at inclusion minus the outputs. It shrinks by about 10⁻⁷ of the
+inputs per block of delay, so wallets leave a margin and may set `expiry`.
+
+## Not built yet
+
+* **After-the-fact claims** by BIP-322 signature, with fees split pro rata by
+  input value. These will be submitted with full proofs: the transaction,
+  every parent with its Merkle proof, and the coinbase proof that fixes the
+  tree depth (`btc.ProvenTx.Verify` is written and tested).
+* **Light-client proofs of compelled claims.** In-transaction claims in a
+  block carry the Bitcoin transaction and its Merkle and coinbase proofs, so
+  a light client can check that the transaction exists and names the key. It
+  cannot check the fee without the parents, which a pruned node may no longer
+  have. Validators check fees from their own Bitcoin index.
+* **Several validators.** Block gossip, vote collection, inclusion lists
+  (after EIP-7805), unbonding and slashing. The rules for votes and
+  stake-weighted proposers are in place; the networking is not.
+* **Scruple.** Its column reads zero until Scruple specifies its fees.
+
+## Tests
+
+```sh
+go test ./...
+```
+
+They cover decay against floating point over decades, the cap, the founder
+share, rebates and destroyed fees, wash trading losing at least half its fee,
+dust removal, stake taking over from the bootstrap key, forged signatures,
+double spends, tampered blocks (skipped claims, inflated settlement, missing
+or foreign votes), Merkle proofs and the 64-byte-transaction defence, median
+fee rates by vbytes, and an end-to-end devnet through the API with a restart.

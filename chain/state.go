@@ -292,6 +292,8 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	for i, f := range fees {
 		r := min(f/2, mulDiv(pot, f, feeTotal))
 		rebates += r
+		b.TxFees = append(b.TxFees, f)
+		b.TxRebates = append(b.TxRebates, r)
 		if r > 0 {
 			b.Settlement = append(b.Settlement, Output{r, b.Txs[i].RebateTo, Plain})
 		}
@@ -456,3 +458,7 @@ func mulDiv(a, b, c qlm.Amount) qlm.Amount {
 	r := new(big.Int).Mul(big.NewInt(int64(a)), big.NewInt(int64(b)))
 	return qlm.Amount(r.Quo(r, big.NewInt(int64(c))).Int64())
 }
+
+// CheckTx validates a transaction for inclusion in the next block and
+// returns the fee it would pay there. It does not change the state.
+func (s *State) CheckTx(tx *Tx) (qlm.Amount, error) { return s.checkTx(tx, s.Height+1) }

@@ -172,7 +172,12 @@ type Block struct {
 	Txs        []Tx     `json:"txs"`
 	Mints      []Mint   `json:"mints"`
 	Settlement []Output `json:"settlement"`
-	Votes      []Vote   `json:"votes"`
+	// TxFees and TxRebates give, for each transaction, the fee it paid and
+	// destroyed and the rebate it received. They follow from the rest of the
+	// block but are committed to, so explorers need not recompute them.
+	TxFees    []qlm.Amount `json:"tx_fees"`
+	TxRebates []qlm.Amount `json:"tx_rebates"`
+	Votes     []Vote       `json:"votes"`
 }
 
 // BodyRoot commits to the transactions (with signatures), mints and
@@ -202,6 +207,14 @@ func (b *Block) BodyRoot() qlm.Hash {
 	w.U32(uint32(len(b.Settlement)))
 	for _, o := range b.Settlement {
 		encodeOutput(&w, o)
+	}
+	w.U32(uint32(len(b.TxFees)))
+	for i := range b.TxFees {
+		w.I64(int64(b.TxFees[i]))
+	}
+	w.U32(uint32(len(b.TxRebates)))
+	for i := range b.TxRebates {
+		w.I64(int64(b.TxRebates[i]))
 	}
 	return qlm.TaggedHash("QLM/body", w.B)
 }

@@ -1,0 +1,5 @@
+qualm-data/
+devnet/
+/qualmd
+/qlm
+*.key
