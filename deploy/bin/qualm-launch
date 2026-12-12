@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Starts Qualm: anchors genesis to Bitcoin's newest final block, starts the
+# node, and puts the site up. Run it once, on launch day.
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "run this with sudo" >&2; exit 1; }
+
+if [ -f /etc/qualm/genesis.json ]; then
+  echo "Qualm has already begun:"
+  jq -r '"  anchored to Bitcoin block \(.btc_start_height), \(.btc_anchor)"' /etc/qualm/genesis.json
+  exit 0
+fi
+
+info=$(sudo -u bitcoin bitcoin-cli -datadir=/var/lib/bitcoind -conf=/etc/bitcoin/bitcoin.conf getblockchaininfo) \
+  || { echo "Bitcoin is not answering yet; try again in a few minutes." >&2; exit 1; }
+if [ "$(jq -r .initialblockdownload <<<"$info")" != false ] || [ "$(jq -r '.headers - .blocks' <<<"$info")" -gt 2 ]; then
+  echo "Bitcoin has not caught up yet ($(jq -r '.verificationprogress * 100 | floor' <<<"$info")%). Try again later." >&2
+  exit 1
+fi
+if [ ! -d /var/www/qualm/live ]; then
+  echo "The site has not been built; run qualm-update first." >&2
+  exit 1
+fi
+
+set -a; . /etc/qualm/qualmd.env; set +a
+qualmd -init-genesis /etc/qualm/genesis.json -key /etc/qualm/validator.key \
+  -bitcoind http://127.0.0.1:8332 -bitcoind-user qualm ${ANCHOR_HEIGHT:+-anchor-height "$ANCHOR_HEIGHT"}
+chmod 0644 /etc/qualm/genesis.json
+
+systemctl enable -q qualmd
+systemctl start qualmd
+printf 'Starting the node'
+for _ in $(seq 1 60); do
+  if curl -fsS --max-time 2 http://127.0.0.1:7368/v1/status >/dev/null 2>&1; then break; fi
+  printf '.'; sleep 5
+done
+echo
+curl -fsS --max-time 2 http://127.0.0.1:7368/v1/status >/dev/null \
+  || { echo "The node did not start. See: journalctl -u qualmd -n 50" >&2; exit 1; }
+
+ln -sfn live /var/www/qualm/current
+echo "Qualm has begun. https://qualm.money is live."

@@ -1,0 +1,21 @@
+[Unit]
+Description=Bitcoin Core (pruned, for Qualm)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=bitcoin
+Group=bitcoin
+ExecStart=/usr/local/bin/bitcoind -conf=/etc/bitcoin/bitcoin.conf -datadir=/var/lib/bitcoind
+Restart=always
+RestartSec=30
+# Flushing a large database cache on shutdown can take minutes.
+TimeoutStopSec=900
+Nice=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
