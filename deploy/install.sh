@@ -129,7 +129,7 @@ rm -rf /var/www/qualm/soon.new && cp -r "$DEPLOY/soon" /var/www/qualm/soon.new
 rm -rf /var/www/qualm/soon && mv /var/www/qualm/soon.new /var/www/qualm/soon
 if [ -d "$SRC/web" ]; then
   rm -rf /var/www/qualm/live.new && cp -r "$SRC/web/site" /var/www/qualm/live.new
-  (cd "$SRC" && GOOS=js GOARCH=wasm go build -o /var/www/qualm/live.new/qualm.wasm ./web/wasm)
+  (cd "$SRC" && GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o /var/www/qualm/live.new/qualm.wasm ./web/wasm)
   cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" /var/www/qualm/live.new/
   rm -rf /var/www/qualm/live && mv /var/www/qualm/live.new /var/www/qualm/live
 fi
