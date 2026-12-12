@@ -148,7 +148,9 @@ To claim a real transaction's fee, add the output printed by
   nothing exists at launch that was not paid for afterwards. A claim mints
   at face value (capped) in the block that includes it and decays from
   there. Every validator checks at start, and the chain checks in its first
-  block, that its bitcoind has the anchor.
+  block, that its bitcoind has the anchor. The anchor need not be final: a
+  block with about six confirmations at launch keeps the hours before Qualm
+  unclaimable, while claims after it still wait for 100 confirmations.
 * **Founder share φ.** `founder_ppm` and `founder_key` are genesis
   parameters printed in every header. The default is zero.
 * **Validation.** A validator rebuilds each block from its proposal (time,
