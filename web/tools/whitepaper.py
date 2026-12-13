@@ -3,12 +3,14 @@
 
 The paper is written in the project's Claude Doc; export it as Markdown,
 drop the byline and the editor's notes, save it as whitepaper.md, and run
-this. Needs pandoc. Formulas become MathML, which browsers draw natively.
+this. The preface is skipped: it goes with the post that publishes the URL. Needs pandoc. Formulas become MathML, which browsers draw natively.
 """
 import pathlib, re, subprocess
 
 root = pathlib.Path(__file__).resolve().parents[1]
 md = (root / "whitepaper" / "whitepaper.md").read_text()
+# The preface belongs to the announcement, not the site.
+md = re.sub(r"^## Preface\n.*?(?=^## )", "", md, count=1, flags=re.S | re.M)
 # ```latex blocks are display formulas.
 md = re.sub(r"```latex\n(.*?)\n```", lambda m: "$$" + m.group(1).strip() + "$$", md, flags=re.S)
 body = subprocess.run(
