@@ -4,9 +4,9 @@
 
 ## Preface
 
-Last week I said nobody has built that. That was a lie.
+This afternoon I said nobody has built that. That was a lie.
 
-A week ago I argued that Scruple passes every test Bitcoin uses to dismiss an altcoin. On Tuesday I argued that its deepest fault is not its own. It is the fault Scruple inherited from Bitcoin: reward the machine, forgive the hoarder, let the spender carry the network.
+Yesterday I argued that Scruple passes every test Bitcoin uses to dismiss an altcoin. Today I argued that its deepest fault is not its own. It is the fault Scruple inherited from Bitcoin: reward the machine, forgive the hoarder, let the spender carry the network.
 
 A fault that is inherited has to be corrected where it started. Qualm is therefore bootstrapped from Bitcoin, the original, and not from Scruple, the imitation. There is no premine, no sale and no emission. Every QLM that will ever exist is paid for by someone who paid a fee to move bitcoin.
 
@@ -71,7 +71,7 @@ v(h) = v_0 \cdot e^{-(D_h - D_{h_0})}
 
 The value is computed in fixed-point arithmetic and rounded toward zero. Rounding residue goes to the pot (section 3).
 
-When an output is spent, its inputs count at their decayed value. The new outputs start from that value and continue to decay. Moving coins therefore resets nothing: decay already taken is not returned, and decay still to come is not avoided. There is no exemption for staked coins, validators, exchanges or the founder.
+When an output is spent, its inputs count at their decayed value. The new outputs start from that value and continue to decay. Moving coins therefore resets nothing: decay already taken is not returned, and decay still to come is not avoided. There is no exemption for staked coins, validators or exchanges, and there is no founder to exempt.
 
 Three consequences follow.
 
@@ -115,9 +115,9 @@ A claimant who claimed m receives m · min(1, r). A spender who paid f is due f 
 
 ## 4. Issuance: proof of fee, on Bitcoin
 
-QLM is minted only against fees paid on Bitcoin's base layer after Qualm's anchor block: one pang for each satoshi of fee, up to a cap. A pang is the smallest unit of QLM; 100,000,000 pangs make one QLM, so one QLM minted means one bitcoin paid in fees. Minted pangs go into the block's pot (section 3). A claimant receives up to one pang per satoshi: in full while Qualm is quiet, and less as it gets busy. The genesis block contains no coins. There is no premine, no allocation and no block reward.
+QLM is minted only against fees paid on Bitcoin's base layer after Qualm's anchor block: one pang for each satoshi of fee, up to a cap. A pang is the smallest unit of QLM; 100,000,000 pangs make one QLM, so one QLM minted means one bitcoin paid in fees. Its sign is a zero struck through, written Ø where the sign is not available: the number of founders, the founders' share, and where a qualm left alone is heading. Minted pangs go into the block's pot (section 3). A claimant receives up to one pang per satoshi: in full while Qualm is quiet, and less as it gets busy. The genesis block contains no coins. There is no premine, no allocation and no block reward.
 
-**What Scruple got right.** Scruple's issuance has no premine, no discretion and no insider. Nobody chose who received the first coins, nobody can change the schedule, and nobody was paid before the public could be. These are the right answers, and Scruple deserves the credit for holding to all three at launch. Proof of fee keeps them without qualification. No fee paid before Qualm's anchor block can be claimed, no QLM exists before the first claim, and no one can adjust the rule. The founder is paid only through the share φ, which is printed in every header. What Scruple got wrong is what it pays for: computation, by the clock. Qualm pays for fees, by the satoshi, and mines nothing. Tuesday's essay explained why.
+**What Scruple got right.** Scruple's issuance has no premine, no discretion and no insider. Nobody chose who received the first coins, nobody can change the schedule, and nobody was paid before the public could be. These are the right answers, and Scruple deserves the credit for holding to all three at launch. Proof of fee keeps them without qualification. No fee paid before Qualm's anchor block can be claimed, no QLM exists before the first claim, and no one can adjust the rule. There is no founder, no founder's share and no appointed first producer. What Scruple got wrong is what it pays for: computation, by the clock. Qualm pays for fees, by the satoshi, and mines nothing. This afternoon's essay explained why.
 
 **Two ways to claim.**
 
@@ -128,7 +128,7 @@ Each transaction, or each input, can be claimed once.
 
 **Conflicting claims.** An in-transaction claim is processed when a Qualm block passes its Bitcoin block, before any after-the-fact claim in the same Qualm block, and it uses up the whole transaction. If the key it names is not a valid key, it mints nothing and still uses the transaction up. After-the-fact claims are processed in block order, and the first valid claim on an input wins. A block that carries a second claim on the same input, or a claim on a transaction already claimed in full, is invalid. The signed message is plain text, one item per line: "Qualm claim", the hash of Qualm's genesis block, the Bitcoin transaction id, the input number, and the receiving Qualm address. The genesis hash binds the signature to this chain; on a testnet or a fork it is worthless. BIP-322 hashes it under its own tag and signs it as a virtual transaction that can never be broadcast, so the signature cannot spend bitcoin. The opening words keep it from being read as any other BIP-322 message.
 
-**The anchor.** Qualm's genesis block commits to the height and hash of one Bitcoin block, the anchor. Only fees paid in Bitcoin blocks after the anchor can be claimed. Nothing paid before it will ever mint. At launch nobody owns a pang, the founder included. Bitcoin's genesis block carries a headline from *The Times* of 3 January 2009, as proof that it was made no earlier. Qualm's genesis carries a Bitcoin block hash, which no one could know before that block was mined. It proves the same thing: nothing existed before.
+**The anchor.** Qualm's genesis block commits to the height and hash of one Bitcoin block, the anchor. The anchor is not chosen. It is the first Bitcoin block whose median time past, the middle timestamp of that block and the ten before it, is at or after 00:00 UTC on 14 December 2026, and Qualm's genesis time is that median. A miner can set its own timestamp, but not the median of eleven. Every validator checks the rule; a genesis that names another block is another chain. Only fees paid in Bitcoin blocks after the anchor can be claimed. Nothing paid before it will ever mint. At launch nobody owns a pang. There is no founder. Bitcoin's genesis block carries a headline from *The Times* of 3 January 2009, as proof that it was made no earlier. Qualm's genesis carries a Bitcoin block hash, which no one could know before that block was mined. It proves the same thing: nothing existed before.
 
 **The fee, not the move.** Moving bitcoin is not spending it. A transfer between one's own wallets, or an exchange consolidating its deposits, spends nothing except the fee. The fee is the only part of a Bitcoin transaction that is spent beyond argument: it leaves the sender for good, for every sender but one (section 8). Qualm does not ask whether you spent your bitcoin. It asks what you paid to be allowed to. A self-transfer or a consolidation mints its fee, and nothing more.
 
@@ -138,7 +138,7 @@ Each transaction, or each input, can be claimed once.
 
 **Validators follow Bitcoin.** Each Qualm block names the Bitcoin block it has processed claims through. Validators run a pruned Bitcoin node, and a Qualm block is invalid if it omits an in-transaction claim from a Bitcoin block it has passed. Light clients need only the proofs.
 
-**The founder's share.** Every claim mints an additional share φ to a founder key. Both φ and the key are fixed at genesis and printed in every block header, including when φ is zero.
+**The first block.** Genesis names no producer and no key. The first block is made by whoever first claims a Bitcoin fee after the anchor: the Qualm key in the first valid in-transaction claim, once its Bitcoin block is 100 deep. Until then there is no first block. Whoever wants Qualm to start has to pay a Bitcoin fee to start it. Nothing is minted to anyone but claimants, and nothing is paid to anyone by rule.
 
 **Consequences.**
 
@@ -185,7 +185,7 @@ Every attack on Qualm below is an incentive that already exists. Qualm attaches 
 
 **Censorship.** Producers profit from leaving fee-paying transactions out. Inclusion lists (section 5) stop a single producer. A cartel with more than a third of stake can still stall finality, as in any proof-of-stake system. We did not fix this. *The attacker is a large staking provider. On Ethereum, a large share of blocks has at times been built to exclude transactions touching sanctioned addresses; inclusion lists were proposed because of it.*
 
-**The first validator.** At genesis there is no stake, so the first claimant is for a time the only validator. They cannot exclude anyone's in-transaction claim, because a chain that omits one is invalid. They can delay after-the-fact claims until other validators exist. *The attacker is whoever arrives first. Every new chain has one. In Bitcoin's first year, most blocks were mined by a single person.*
+**The first validator.** At genesis there is no stake and no appointed producer, so the first claimant after the anchor makes the first block and is, for a time, the only validator. They cannot exclude anyone's in-transaction claim, because a chain that omits one is invalid. Everything else they can leave out: after-the-fact claims, payments, and the stake and joins of anyone who would become a second validator. Nothing in the protocol stops them from doing this for as long as they like. Everyone else can still claim, but only onto a chain one person runs. If the first claimant never makes a block, Qualm never starts. *The attacker is whoever arrives first. Every new chain has one. In Bitcoin's first year, most blocks were mined by a single person.*
 
 **Deep Bitcoin reorganisations.** QLM minted against a transaction that later leaves Bitcoin's chain is not reversed. Claims wait 100 confirmations. A deeper reorganisation would be a larger problem for Bitcoin than for Qualm. *The attacker is anyone with most of Bitcoin's hashrate. A handful of mining pools already produce most of Bitcoin's blocks.*
 
@@ -208,10 +208,10 @@ Every parameter is fixed at genesis and changes only by hard fork. There is no g
 | Most a queue can receive | Spenders: half of the fee paid. Bitcoin claimants: 1 pang per satoshi. Validators: none |
 | Fees | Destroyed |
 | Validator income | What claimants and spenders leave in the pot, shared by stake decay |
-| Issuance | 1 pang per satoshi of Bitcoin base-layer fee, claimed, in Bitcoin blocks after the anchor block, whose height and hash are committed in genesis |
+| Issuance | 1 pang per satoshi of Bitcoin base-layer fee, claimed, in Bitcoin blocks after the anchor block, whose height and hash are committed in genesis. The anchor is the first Bitcoin block whose median time past is at or after 00:00 UTC, 14 December 2026 |
 | Claim depth | 100 Bitcoin blocks |
 | Claim cap | Virtual size × median of block median fee rates over 2,016 Bitcoin blocks |
-| Founder's share φ | \[to be set at genesis; printed in every header\] |
+| Founder | None. No founder's share, no founder key, no appointed producer |
 | Signatures | BIP-340 Schnorr |
 | Consensus | BFT proof of stake with fork-choice enforced inclusion lists |
 
