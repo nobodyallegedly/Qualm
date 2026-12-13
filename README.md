@@ -122,11 +122,13 @@ no choice: the anchor follows from the rule below.
   outputs lost to decay (with rounding residue, removed dust and last
   block's carry), M the pangs claimed against Bitcoin fees in the block. With
   F the block's Qualm fees and V what staked outputs lost to decay,
-  W = M + F + V. Claimants and spenders each get their share in proportion
-  to what they put in, `floor(x · min(W, P) / W)`: claimant j keeps all of
-  it (at most a pang per sat); spender i keeps at most half its fee,
-  `min(share, floor(fᵢ / 2))`, to its `rebate_to` key, and the rest of its
-  share is destroyed. Validators share what is left,
+  W = M + 3F + V: a pang of Qualm fee asks three times what a sat of
+  Bitcoin fee does. Claimants and spenders each get their share in
+  proportion to what they asked, `floor(x · min(W, P) / W)` with x = mⱼ or
+  3fᵢ: claimant j keeps all of it (at most a pang per sat); spender i keeps
+  at most nine tenths of its fee, `min(share, floor(9fᵢ / 10))`, to its
+  `rebate_to` key, and the rest of its share is destroyed. As Qualm is
+  used, a pang spent comes to earn back more than a sat claimed. Validators share what is left,
   G = P − claimants' shares − spenders' shares, by their own stake's decay,
   `floor(G · vₖ / V)`, with no ceiling. If W = 0 the pot is destroyed; if
   nothing is staked, G is. A proposer whose round passed without its block
@@ -262,9 +264,9 @@ inputs per block of delay, so wallets leave a margin and may set `expiry`.
 go test ./...
 ```
 
-They cover the decay vectors, the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the pioneer making the first block, rebates and destroyed fees, wash trading losing at least half its fee (by a plain key and by a staked
+They cover the decay vectors, the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the pioneer making the first block, rebates and destroyed fees, wash trading losing at least a tenth of its fee (by a plain key and by a staked
 producer), a Bitcoin claim paid under a pang per sat when Qualm is busy and
-in full when idle, validators taking the rest when idle and less than their stake lost when busy, the spenders' half-fee ceiling destroying what it cuts off, a missed proposer forfeiting,
+in full when idle, validators taking the rest when idle and less than their stake lost when busy, the spenders' nine-tenths ceiling destroying what it cuts off, a spent pang beating a claimed sat when busy, a missed proposer forfeiting,
 dust removal, stake taking over from the pioneer, the anchor rule, forged signatures,
 double spends, tampered blocks (skipped claims, inflated settlement, missing
 or foreign votes), Merkle proofs and the 64-byte-transaction defence, BIP-322 against the BIP's own vectors, forward-only issuance (claims at or before the anchor refused by both paths, a wrong anchor refused), after-the-fact claims (pro-rata shares, wrong signer, changed key, missing or repeated parents, depth, OP_RETURN precedence, each input once), median

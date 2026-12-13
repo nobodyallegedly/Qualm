@@ -32,7 +32,7 @@ func TestBusyQualmPaysClaimsUnderOnePangPerSat(t *testing.T) {
 		t.Fatalf("setup: %d mints, %d txs in one block", len(b.Mints), len(b.Txs))
 	}
 	m, hd := b.Mints[0], b.Header
-	P, W := hd.Pot+hd.Minted, hd.Minted+hd.Fees+hd.StakeDecay
+	P, W := hd.Pot+hd.Minted, hd.Minted+FeeWeight*hd.Fees+hd.StakeDecay
 	if m.Amount != 5_000 || P >= W {
 		t.Fatalf("setup: claim %d, pot %d, weight %d", m.Amount, P, W)
 	}
@@ -42,9 +42,13 @@ func TestBusyQualmPaysClaimsUnderOnePangPerSat(t *testing.T) {
 	if _, got := h.outputsOf(bob.PubKey()); got != m.Paid {
 		t.Fatalf("bob holds %d, was paid %d", got, m.Paid)
 	}
-	// The spender recovers less than half, by the same ratio.
-	if want := mulDiv(hd.Fees, P, W); hd.Rebates != want || hd.Rebates >= hd.Fees/2 {
+	// The spender's fee asks three times its size, at the same ratio, and
+	// gets back less than it paid but more per pang than the claim per sat.
+	if want := min(mulDiv(FeeWeight*hd.Fees, P, W), hd.Fees*RebateCeiling/10); hd.Rebates != want || hd.Rebates >= hd.Fees {
 		t.Fatalf("rebate %d on fee %d, want %d", hd.Rebates, hd.Fees, want)
+	}
+	if hd.Rebates*m.Amount <= m.Paid*hd.Fees {
+		t.Fatalf("a pang spent got back %d/%d, a sat claimed %d/%d", hd.Rebates, hd.Fees, m.Paid, m.Amount)
 	}
 	// Supply grows by the whole claim: what the claimant did not get is in
 	// the pot, and with nothing staked, destroyed.

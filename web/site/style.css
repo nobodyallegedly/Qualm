@@ -31,6 +31,7 @@
   --rule: #bfc8c2;
   --red: #8c1d1d;
   --spenders: #8a9a8e;
+  --spend-line: #3f6b50;
   --serif: "Source Serif 4", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --measure: 40rem;
@@ -260,6 +261,9 @@ svg.chart .tick { stroke: var(--ink-3); }
 svg.chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 svg.chart .line-ink { stroke: var(--ink); }
 svg.chart .line-red { stroke: var(--red); }
+svg.chart .line-spend { stroke: var(--spend-line); }
+svg.chart .mark { stroke: var(--ink-2); stroke-width: 1; stroke-dasharray: 3 3; }
+svg.chart .mark-label { font-size: 12px; fill: var(--ink); font-style: italic; }
 svg.chart .line-dash { stroke: var(--ink-2); stroke-dasharray: 4 3; stroke-width: 1.5; }
 svg.chart .hair { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 2 2; }
 svg.chart .seg.q-claimants { fill: var(--ink); }
@@ -277,6 +281,7 @@ svg.chart .bar-week:focus-within .seg { outline: 1px solid var(--ink); }
 i.key { display: inline-block; width: 0.8rem; height: 0.8rem; flex: none; border: 1px solid var(--ink); }
 i.key.line-ink { height: 0; border: 0; border-top: 2px solid var(--ink); width: 1.1rem; }
 i.key.line-red { height: 0; border: 0; border-top: 2px solid var(--red); width: 1.1rem; }
+i.key.line-spend { height: 0; border: 0; border-top: 2px solid var(--spend-line); width: 1.1rem; }
 i.key.line-dash { height: 0; border: 0; border-top: 2px dashed var(--ink-2); width: 1.1rem; }
 i.key.q-gap { background: var(--paper-2); border-color: var(--ink-3); }
 i.key.q-rot { background: rgba(140, 29, 29, 0.13); border-color: var(--red); }
@@ -288,8 +293,9 @@ i.key.q-destroyed { background: var(--red); border-color: var(--red); }
 .tip-row { display: flex; }
 .tip-row b { font-variant-numeric: tabular-nums lining-nums; }
 .tip-row span { color: var(--ink-2); }
-.tip i.key:not(.line-ink):not(.line-dash) { width: 0.9rem; height: 0; border: 0; border-top: 3px solid var(--ink); background: none; }
+.tip i.key:not(.line-ink):not(.line-dash):not(.line-spend) { width: 0.9rem; height: 0; border: 0; border-top: 3px solid var(--ink); background: none; }
 .tip i.key.q-spenders { border-top-color: var(--spenders); }
+.tip i.key.line-spend { width: 1.1rem; height: 0; border: 0; border-top: 2px solid var(--spend-line); }
 .tip i.key.q-validators { border-top: 3px dotted var(--ink); }
 .tip i.key.q-destroyed { border-top-color: var(--red); }
 
@@ -324,3 +330,5 @@ math { font-family: "STIX Two Math", "Cambria Math", var(--serif); }
 .sign-note { display: flex; gap: 1.4rem; align-items: center; max-width: var(--measure); margin: 2.4rem 0 0; border-top: 1px solid var(--rule); padding-top: 1.2rem; }
 .sign-note img { height: 4.2rem; width: auto; flex: none; }
 .sign-note p { margin: 0; color: var(--ink-2); }
+
+.chart-box.decade { margin: 1.5rem 0 2rem; }

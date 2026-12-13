@@ -260,7 +260,7 @@ func TestTransferDecaysRebatesAndDestroysFee(t *testing.T) {
 	}
 }
 
-func TestWashTradingLosesAtLeastHalfTheFee(t *testing.T) {
+func TestWashTradingLosesAtLeastATenthOfTheFee(t *testing.T) {
 	h := newHarness(t)
 	// The producer is the bootstrap key here and trades with itself.
 	h.claim(100_000, h.boot.PubKey())
@@ -288,7 +288,7 @@ func TestWashTradingLosesAtLeastHalfTheFee(t *testing.T) {
 		// block's validator payment.
 		withTrade := after
 		withoutTrade := after + b.Header.Fees - b.Header.Rebates - b.Header.Validators + quiet.Header.Validators
-		if loss := withoutTrade - withTrade; loss < b.Header.Fees/2 {
+		if loss := withoutTrade - withTrade; loss < b.Header.Fees/10 {
 			t.Fatalf("round %d: wash trade lost only %d on a fee of %d", round, loss, b.Header.Fees)
 		}
 	}

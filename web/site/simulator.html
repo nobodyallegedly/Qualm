@@ -64,6 +64,13 @@
 
     <p class="meter small-meter" id="net-meter" aria-live="polite"></p>
 
+    <figure class="chart-box wide decade">
+      <figcaption><h3>Bitcoin or qualms</h3><span class="muted">Ten years in which Qualm catches on: what its users pay in fees grows steadily from nothing to 40% of all qualms a year. Each week, what the pot paid for a satoshi of Bitcoin fee claimed, and what it returned for a pang of Qualm fee spent. The other settings are yours.</span></figcaption>
+      <div class="chart-host" id="ch-decade"></div>
+      <div class="legend"><span><i class="key line-ink"></i>A satoshi of Bitcoin fee, claimed</span><span><i class="key line-spend"></i>A pang of Qualm fee, spent</span></div>
+      <p class="chart-note" id="decade-note"></p>
+    </figure>
+
     <div class="charts">
       <figure class="chart-box">
         <figcaption><h3>Qualms in existence</h3><span class="muted">And what holders have lost to decay, all told. Decay is paid out again to the queues; only fees, and what no queue may take, are destroyed.</span></figcaption>
@@ -118,7 +125,7 @@
     <h2 id="rules-h">The rules</h2>
     <p><strong>Decay.</strong> Every qualm loses value with age, at a weekly rate between 0.05% and 0.23%. Moving it resets nothing. Each week the network measures the fees its users destroyed over the last four weeks; the less they paid, the higher the rate goes, by at most 0.01 points a week. It starts at the ceiling, because at the start nobody has paid anything.</p>
     <p><strong>Issuance.</strong> Qualms are minted only against Bitcoin fees paid after Qualm begins: one pang, a hundred-millionth of a qualm, per satoshi, capped at the transaction's size times the going rate. Nothing exists at launch. Qualm has no founder, and nobody holds a pang that was not paid for afterwards.</p>
-    <p><strong>One tap, three queues.</strong> Each block has one pot: what every holder lost to decay that block, plus the pangs claimed against Bitcoin fees. It is divided in proportion to what each queue put in. Bitcoin claimants get at most a pang per satoshi. Qualm spenders, whose fees are destroyed, get back at most half. Validators take what is left, with no ceiling. When Qualm is idle, validators collect everyone's decay. When it is busy, they get back less than their own stake lost.</p>
+    <p><strong>One tap, three queues.</strong> Each block has one pot: what every holder lost to decay that block, plus the pangs claimed against Bitcoin fees. It is divided in proportion to what each queue put in. Bitcoin claimants get at most a pang per satoshi. Qualm spenders, whose fees are destroyed, are counted at three times what they paid and get back at most nine tenths of it. As Qualm is used, a pang spent comes to earn more than a satoshi claimed. Validators take what is left, with no ceiling. When Qualm is idle, validators collect everyone's decay. When it is busy, they get back less than their own stake lost.</p>
     <p class="muted small">This page computes a day at a time: one block carrying the day's traffic and the day's decay, divided by the same functions a validator calls for each of its 1,440 blocks. Only the rounding differs. For an address, Bitcoin's going rate, which caps each claim, is estimated from mempool.space's medians of recent blocks, not computed from the blocks themselves.</p>
   </section>
 </main>

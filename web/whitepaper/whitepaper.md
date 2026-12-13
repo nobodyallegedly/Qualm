@@ -16,7 +16,7 @@ What follows is a specification, written to be implemented.
 
 Qualm (QLM) is a currency in which holding money costs something and using it earns part of that cost back. Every unspent output loses value with age, at a rate that rises when the money sits idle and falls when it is used: between 0.05% and 0.23% a week, around the 0.1% Silvio Gesell proposed in 1916. No one sets the rate; fees do. Moving coins does not reset the loss.
 
-Each block has one pot, filled by the value lost to decay and by new money minted against Bitcoin fees. Three queues share it in proportion to what each paid: people who paid Bitcoin fees, people who paid Qualm fees, and validators, whose stake decays like everyone else's. Qualm fees are destroyed, and no spender recovers more than half.
+Each block has one pot, filled by the value lost to decay and by new money minted against Bitcoin fees. Three queues share it in proportion to what each paid: people who paid Bitcoin fees, people who paid Qualm fees, and validators, whose stake decays like everyone else's. A pang of Qualm fee counts three times a satoshi of Bitcoin fee. Qualm fees are destroyed, and no spender recovers more than nine tenths.
 
 There is no emission. QLM is minted only against fees paid on Bitcoin's base layer after Qualm began, one pang (10⁻⁸ QLM) per satoshi, proven by the claimant and checked without an oracle, a bridge or a custodian.
 
@@ -88,28 +88,30 @@ Each block has one pot, filled from two sources: the value every output lost to 
 | Queue | What it paid this block | Most it can receive |
 | --- | --- | --- |
 | Bitcoin claimants | Bitcoin fees, claimed | 1 pang per satoshi |
-| Qualm spenders | Qualm fees, which are destroyed | Half of the fee |
+| Qualm spenders | Qualm fees, which are destroyed, counted three times | Nine tenths of the fee |
 | Validators | The decay of their own stake | No limit: whatever the other two queues leave |
 
 **The formula.** For block h, let D be the decay of all outputs (with rounding residue and dust removed), M the pangs claimed against Bitcoin fees, F the Qualm fees paid, and V the decay suffered by staked outputs. Then:
 
 ```latex
-P = D + M, \qquad W = M + F + V, \qquad r = \frac{P}{W}
+P = D + M, \qquad W = M + 3F + V, \qquad r = \frac{P}{W}
 ```
 
-A claimant who claimed m receives m · min(1, r). A spender who paid f is due f · min(1, r) and receives at most half its fee, f · min(½, r); whatever the half cuts off is destroyed. Validators share what remains once claimants and spenders have their dues, G = P − min(1, r) · (M + F), in proportion to the decay of their own stake. Payments go to keys named in the transactions, in a settlement output at the end of the block. If nothing is staked, G is destroyed.
+A claimant who claimed m receives m · min(1, r). A spender who paid f is due 3f · min(1, r) and receives at most nine tenths of its fee, f · min(9/10, 3r); whatever the ceiling cuts off is destroyed. Validators share what remains once claimants and spenders have their dues, G = P − min(1, r) · (M + 3F), in proportion to the decay of their own stake. Payments go to keys named in the transactions, in a settlement output at the end of the block. If nothing is staked, G is destroyed.
 
-**What r means.** r is what the pot pays for each pang put into it. When Qualm is idle, r is large: claimants are paid in full, and validators take everything else, which is everyone's decay. When Qualm is busy, r falls: a Bitcoin claim returns less than a pang per satoshi, spenders recover less than half, and validators' share approaches nothing. A Bitcoin claim pays in full while Qualm's users pay less in fees than unstaked holders lose to decay (F ≤ D − V). Spenders recover the full half while F ≤ 2D + M − V. In between, what a spender is due above half its fee is destroyed, not handed to validators, so more spending never pays validators more, at any age of the chain.
+**What r means.** r is what the pot pays for each pang asked of it. When Qualm is idle, r is large: claimants are paid in full, and validators take everything else, which is everyone's decay. When Qualm is busy, r falls: a Bitcoin claim returns less than a pang per satoshi, spenders recover less than nine tenths, and validators' share approaches nothing. A Bitcoin claim pays in full while three times what Qualm's users pay in fees is less than what unstaked holders lose to decay (3F ≤ D − V). Spenders recover the full nine tenths while r ≥ 0.3. Below that, what a spender is due above its ceiling is destroyed, not handed to validators, so more spending never pays validators more, at any age of the chain.
+
+**Why a Qualm fee counts three times.** Qualm fees are destroyed, so Qualm's users can only spend what Bitcoin claims brought in. Over the years their fees approach the pangs claimed and never pass them. If a pang of fee asked the pot for no more than a satoshi of claim does, a claimant would always be paid at least what a spender gets back, however much Qualm was used. At three times, the order reverses as soon as r falls below 0.9: from then on a claimed satoshi returns r of a pang, and a spent pang returns three times that, up to nine tenths. The more Qualm is used, the less a Bitcoin fee is worth claiming and the more a qualm is worth spending.
 
 | Stage (25% of supply staked; claims of 5% of supply a year) | Decay rate | Qualm fees, % of supply a year | A Bitcoin claim pays | A Qualm fee recovers | Validators' annual return |
 | --- | --- | --- | --- | --- | --- |
 | Launch: no supply, no traffic | Ceiling | None | 1 pang per satoshi | Nothing to recover | No stake yet |
 | Idle | 11.3% a year | 0% | 1 pang per satoshi | Nothing to recover | +34.0% |
-| Busy | 2.6% a year | 20% | 0.30 pang per satoshi | 30% | −1.8% |
+| Busy | 2.6% a year | 20% | 0.12 pang per satoshi | 35% | −2.3% |
 
 **Spend bitcoin, then spend qualms.** At launch Qualm has no supply and no traffic, so the pot is almost entirely new pangs and claimants take almost all of it. Spend bitcoin, earn qualms. As supply grows and Qualm is used, spenders join the queue, and every Bitcoin claim returns less per satoshi. The incentive turns: out of bitcoin, into qualms, and keep them moving. Holding qualms costs decay. Holding bitcoin earns nothing.
 
-**Wash trading loses money at any size.** A spender recovers at most half its fee, so it loses at least half. Adding transactions raises W and lowers r for everyone, so spending more never raises anyone's ratio. A block producer gains nothing from its own transactions: it pays the fee, recovers at most half, and as a validator its share of G falls. Bitcoin claims cannot be wash-traded on Qualm, because their cost is paid to Bitcoin's miners; the miners' own case is section 6.
+**Wash trading loses money at any size.** A spender recovers at most nine tenths of its fee, so it loses at least a tenth. Adding transactions raises W and lowers r for everyone, so spending more never raises anyone's ratio. A block producer gains nothing from its own transactions: it pays the fee, recovers at most nine tenths, and as a validator its share of G falls. Bitcoin claims cannot be wash-traded on Qualm, because their cost is paid to Bitcoin's miners; the miners' own case is section 6.
 
 **Supply.** Supply grows only by M, the pangs claimed against Bitcoin fees, and shrinks only by F, the Qualm fees destroyed. Decay never changes supply; it moves value from holders into the queues. Only Bitcoin grows the money. The queues compete for who receives it.
 
@@ -163,7 +165,7 @@ The point is what validators are paid. Their only income is the validators' queu
 | 50% | +11.3% | −2.6% |
 | 75% | +3.8% | −2.6% |
 
-"Idle" means no fees: decay climbs to its ceiling, claimants take back exactly their own pangs, and validators receive the rest, which is the decay of every holder. They lose only the decay of their own stake. "Busy" means fees at or above the target: decay falls to its floor, claimants and spenders take nearly all of the pot, and in the limit validators keep only the decay of their own stake, as a loss. (Section 3's busy example, with fees of 20% of supply, gives −1.8%.)
+"Idle" means no fees: decay climbs to its ceiling, claimants take back exactly their own pangs, and validators receive the rest, which is the decay of every holder. They lose only the decay of their own stake. "Busy" means fees at or above the target: decay falls to its floor, claimants and spenders take nearly all of the pot, and in the limit validators keep only the decay of their own stake, as a loss. (Section 3's busy example, with fees of 20% of supply, gives −2.3%.)
 
 Adaptive decay sharpens this. The rate rises when the money is not used, and the pot is that rate applied to everyone's holdings. Validators are therefore paid the most exactly when the economy is in recession. In a recession their return on stake can exceed 100% a year. In a boom they lose 2.6%. This is not a side effect we failed to remove. It is the mechanism, working.
 
@@ -205,7 +207,7 @@ Every parameter is fixed at genesis and changes only by hard fork. There is no g
 | Smallest unit | 1 pang = 10⁻⁸ QLM |
 | Block interval | 60 seconds |
 | Decay | Adaptive, 0.05% to 0.23% per week of age, set weekly from fees (section 2); starts at 0.23% |
-| Most a queue can receive | Spenders: half of the fee paid. Bitcoin claimants: 1 pang per satoshi. Validators: none |
+| Most a queue can receive | Spenders: nine tenths of the fee paid, each pang of fee counting as three. Bitcoin claimants: 1 pang per satoshi. Validators: none |
 | Fees | Destroyed |
 | Validator income | What claimants and spenders leave in the pot, shared by stake decay |
 | Issuance | 1 pang per satoshi of Bitcoin base-layer fee, claimed, in Bitcoin blocks after the anchor block, whose height and hash are committed in genesis. The anchor is the first Bitcoin block whose median time past is at or after 00:00 UTC, 14 December 2026 |
