@@ -43,9 +43,11 @@ type InputRef struct {
 // MaxClaimBytes bounds the raw transactions a claim may carry.
 const MaxClaimBytes = 1 << 20
 
-// ClaimMessage is the exact text an input's owner signs.
-func ClaimMessage(txid chainhash.Hash, input uint32, key qlm.PubKey) []byte {
-	return fmt.Appendf(nil, "Qualm claim\nbitcoin tx: %s\ninput: %d\nto: %s", txid, input, key.Address())
+// ClaimMessage is the exact text an input's owner signs. It names the Qualm
+// network by its genesis block hash, so a signature made for one Qualm chain
+// is worthless on any other: a testnet, a devnet or a fork.
+func ClaimMessage(genesis qlm.Hash, txid chainhash.Hash, input uint32, key qlm.PubKey) []byte {
+	return fmt.Appendf(nil, "Qualm claim\nqualm genesis: %s\nbitcoin tx: %s\ninput: %d\nto: %s", genesis, txid, input, key.Address())
 }
 
 // VerifiedClaim is what a valid InputClaim proves.
@@ -58,9 +60,10 @@ type VerifiedClaim struct {
 	TotalIn    int64
 }
 
-// Verify checks a claim against Bitcoin headers. It does not check depth,
-// uniqueness or the cap, which depend on the chain.
-func (c *InputClaim) Verify(hs HeaderSource) (*VerifiedClaim, error) {
+// Verify checks a claim against Bitcoin headers and the Qualm network named
+// by genesis. It does not check depth, uniqueness or the cap, which depend on
+// the chain.
+func (c *InputClaim) Verify(hs HeaderSource, genesis qlm.Hash) (*VerifiedClaim, error) {
 	size := len(c.Tx.Raw) + len(c.Coinbase.Raw)
 	for _, p := range c.Parents {
 		size += len(p.Tx.Raw) + len(p.Coinbase.Raw)
@@ -122,7 +125,7 @@ func (c *InputClaim) Verify(hs HeaderSource) (*VerifiedClaim, error) {
 		total += v
 	}
 	txid := tx.TxHash()
-	if err := VerifyBIP322(claimed, ClaimMessage(txid, c.Input, c.Key), c.Signature); err != nil {
+	if err := VerifyBIP322(claimed, ClaimMessage(genesis, txid, c.Input, c.Key), c.Signature); err != nil {
 		return nil, err
 	}
 	return &VerifiedClaim{

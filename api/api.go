@@ -386,7 +386,7 @@ func (s *Server) claimMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"message": string(btc.ClaimMessage(*txid, uint32(in), k))})
+	writeJSON(w, 200, map[string]any{"message": string(btc.ClaimMessage(s.n.State().Genesis, *txid, uint32(in), k))})
 }
 
 func (s *Server) bitcoin(w http.ResponseWriter, _ *http.Request) {
@@ -554,5 +554,5 @@ func (s *Server) devProve(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 422, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"claim": c, "script": qlm.HexBytes(challenge), "message": string(btc.ClaimMessage(*h, req.Input, k))})
+	writeJSON(w, 200, map[string]any{"claim": c, "script": qlm.HexBytes(challenge), "message": string(btc.ClaimMessage(s.n.State().Genesis, *h, req.Input, k))})
 }

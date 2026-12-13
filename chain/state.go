@@ -142,7 +142,10 @@ type State struct {
 	// and votes. It is found from Bitcoin, the same for every node, once
 	// that claim is final (see WithPioneer); it is zero until then, and no
 	// block can be made.
-	Pioneer   qlm.PubKey
+	Pioneer qlm.PubKey
+	// Genesis is the genesis block's hash. Claim signatures name it, so they
+	// are valid on this chain and no other.
+	Genesis   qlm.Hash
 	Height    int64
 	Tip       qlm.Hash
 	Time      int64
@@ -186,7 +189,7 @@ func Genesis(p Params) (*State, *Block) {
 	b.Header.BodyRoot = b.BodyRoot()
 	b.Header.UTXORoot = utxoRoot(nil)
 	s := &State{
-		Params: p, Height: 0, Tip: b.Header.Hash(), Time: p.GenesisTime, BTCHeight: p.BTCStartHeight,
+		Params: p, Genesis: b.Header.Hash(), Height: 0, Tip: b.Header.Hash(), Time: p.GenesisTime, BTCHeight: p.BTCStartHeight,
 		UTXOs: map[OutPoint]*UTXO{}, Claimed: map[chainhash.Hash]ClaimRecord{},
 		ClaimedInputs: map[btc.InputRef]ClaimRecord{}, Punished: map[evidenceKey]int64{},
 		Active:   map[qlm.PubKey]int64{},
@@ -735,7 +738,7 @@ func (s *State) checkClaim(c *btc.InputClaim, claims Claims, btcHeight int64) (*
 	if c.Tx.Height > btcHeight {
 		return nil, fmt.Errorf("bitcoin block %d is not yet %d deep as of Bitcoin height %d", c.Tx.Height, s.Params.ClaimDepth, btcHeight)
 	}
-	v, err := c.Verify(claims)
+	v, err := c.Verify(claims, s.Genesis)
 	if err != nil {
 		return nil, err
 	}
