@@ -23,7 +23,7 @@ fi
 
 set -a; . /etc/qualm/qualmd.env; set +a
 qualmd -init-genesis /etc/qualm/genesis.json -key /etc/qualm/validator.key \
-  -bitcoind http://127.0.0.1:8332 -bitcoind-user qualm ${ANCHOR_HEIGHT:+-anchor-height "$ANCHOR_HEIGHT"}
+  -bitcoind http://127.0.0.1:8332 -bitcoind-user qualm
 chmod 0644 /etc/qualm/genesis.json
 
 systemctl enable -q qualmd

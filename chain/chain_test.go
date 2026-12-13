@@ -31,11 +31,13 @@ func (h *harness) join(keys ...qlm.PrivKey) {
 
 // newHarness runs the original tests on a fixed 0.1%-a-week rule: the
 // adaptive rule's special case in which d never moves.
-func newHarness(t *testing.T, founderPPM uint32, founder qlm.PubKey) *harness {
-	return newHarnessRule(t, founderPPM, founder, decay.Fixed(1000))
+func newHarness(t *testing.T) *harness {
+	return newHarnessRule(t, decay.Fixed(1000))
 }
 
-func newHarnessRule(t *testing.T, founderPPM uint32, founder qlm.PubKey, rule decay.Rule) *harness {
+// newHarnessRule makes a chain whose pioneer is boot: boot pays the first
+// in-transaction claim after the anchor, a 1-sat fee, already final.
+func newHarnessRule(t *testing.T, rule decay.Rule) *harness {
 	t.Helper()
 	m := btc.NewMock(30, 1000) // background traffic at 1,000 sat/vB
 	db, _ := store.Open("")
@@ -44,16 +46,28 @@ func newHarnessRule(t *testing.T, founderPPM uint32, founder qlm.PubKey, rule de
 	p.ClaimDepth = 3
 	p.UnbondingBlocks = 10
 	p.BTCStartHeight = 30 - 2
-	p.FounderPPM, p.FounderKey = founderPPM, founder
 	p.Decay = rule
+	p.AnchorAfter = 0
 	boot := qlm.NewPrivKey()
-	p.Bootstrap = boot.PubKey()
+	bootKey := boot.PubKey()
+	if _, err := m.Pay(1, &bootKey); err != nil {
+		t.Fatal(err)
+	}
+	m.Mine(int(p.ClaimDepth))
 	ix, err := btc.NewIndex(m, db, 0, p.ClaimDepth)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s, g := Genesis(p)
 	return &harness{t: t, btc: m, ix: ix, s: s, boot: boot, blocks: []*Block{g}}
+}
+
+// started is a harness whose first block is already made: the pioneer's own
+// claim is minted and out of the way.
+func started(t *testing.T) *harness {
+	h := newHarness(t)
+	h.next(h.boot)
+	return h
 }
 
 // next builds, signs, re-validates and applies a block.
@@ -92,8 +106,8 @@ func (h *harness) nextWith(producer qlm.PrivKey, txs []Tx, claims []btc.InputCla
 func (h *harness) checkInvariant() {
 	h.t.Helper()
 	s := h.s
-	if s.Supply != s.Totals.Minted+s.Totals.Founder-s.Totals.Fees-s.Totals.Slashed-s.Totals.Destroyed {
-		h.t.Fatalf("supply %d != minted %d + founder %d - fees %d - slashed %d - destroyed %d", s.Supply, s.Totals.Minted, s.Totals.Founder, s.Totals.Fees, s.Totals.Slashed, s.Totals.Destroyed)
+	if s.Supply != s.Totals.Minted-s.Totals.Fees-s.Totals.Slashed-s.Totals.Destroyed {
+		h.t.Fatalf("supply %d != minted %d - fees %d - slashed %d - destroyed %d", s.Supply, s.Totals.Minted, s.Totals.Fees, s.Totals.Slashed, s.Totals.Destroyed)
 	}
 	if len(h.blocks) > 1 {
 		hd := h.blocks[len(h.blocks)-1].Header
@@ -135,7 +149,7 @@ func (h *harness) outputsOf(k qlm.PubKey) (ops []OutPoint, total qlm.Amount) {
 }
 
 func TestClaimMintsFeeUpToCap(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := started(t)
 	alice := qlm.NewPrivKey()
 	h.claim(2000, alice.PubKey()) // well below 1,000 sat/vB × size: not capped
 	var mints []Mint
@@ -162,18 +176,41 @@ func TestClaimMintsFeeUpToCap(t *testing.T) {
 	}
 }
 
-func TestFounderShareIsPrinted(t *testing.T) {
-	founder := qlm.NewPrivKey().PubKey()
-	h := newHarness(t, 50_000, founder) // φ = 5%
-	h.claim(2000, qlm.NewPrivKey().PubKey())
-	var b *Block
-	for i := 0; i < 3; i++ {
-		if b = h.next(h.boot); len(b.Mints) > 0 {
-			break
+func TestThePioneerIsTheFirstClaimant(t *testing.T) {
+	m := btc.NewMock(30, 1000)
+	db, _ := store.Open("")
+	p := DefaultParams()
+	p.ChainID, p.ClaimDepth, p.BTCStartHeight, p.AnchorAfter = "qualm-test", 3, 28, 0
+	ix, err := btc.NewIndex(m, db, 0, p.ClaimDepth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := Genesis(p)
+	sync := func() {
+		if err := ix.Sync(context.Background()); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if b.Header.Founder != 100 || b.Header.FounderPPM != 50_000 || b.Header.FounderKey != founder {
-		t.Fatalf("header: %+v", b.Header)
+	// No claim yet: no pioneer, nobody votes, no block can be made.
+	sync()
+	if s.WithPioneer(ix).Proposer() != (qlm.PubKey{}) {
+		t.Fatal("a proposer before anyone claimed")
+	}
+	if _, total := s.WithPioneer(ix).Weights(); total != 0 {
+		t.Fatal("votes before anyone claimed")
+	}
+	first, second := qlm.NewPrivKey().PubKey(), qlm.NewPrivKey().PubKey()
+	m.Pay(500, &first)
+	m.Pay(9000, &second) // bigger, same block, but second in Bitcoin order
+	m.Mine(1)
+	sync()
+	if s.WithPioneer(ix).Proposer() != (qlm.PubKey{}) {
+		t.Fatal("a pioneer before the claim was final")
+	}
+	m.Mine(int(p.ClaimDepth))
+	sync()
+	if got := s.WithPioneer(ix).Proposer(); got != first {
+		t.Fatal("the pioneer is not the first claimant")
 	}
 }
 
@@ -184,7 +221,7 @@ func mature(h *harness) {
 }
 
 func TestTransferDecaysRebatesAndDestroysFee(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	alice, bob := qlm.NewPrivKey(), qlm.NewPrivKey()
 	h.claim(10_000, alice.PubKey())
 	h.claim(10_000, alice.PubKey())
@@ -224,7 +261,7 @@ func TestTransferDecaysRebatesAndDestroysFee(t *testing.T) {
 }
 
 func TestWashTradingLosesAtLeastHalfTheFee(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	// The producer is the bootstrap key here and trades with itself.
 	h.claim(100_000, h.boot.PubKey())
 	mature(h)
@@ -258,7 +295,7 @@ func TestWashTradingLosesAtLeastHalfTheFee(t *testing.T) {
 }
 
 func TestValidatorRejectsTamperedBlocks(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := started(t)
 	alice := qlm.NewPrivKey()
 	h.claim(5000, alice.PubKey())
 	if err := h.ix.Sync(context.Background()); err != nil {
@@ -299,7 +336,7 @@ func TestValidatorRejectsTamperedBlocks(t *testing.T) {
 }
 
 func TestDustIsRemovedIntoThePot(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	alice := qlm.NewPrivKey()
 	h.claim(3000, alice.PubKey())
 	mature(h)
@@ -319,8 +356,8 @@ func TestDustIsRemovedIntoThePot(t *testing.T) {
 	}
 }
 
-func TestStakeTakesOverFromBootstrap(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+func TestStakeTakesOverFromThePioneer(t *testing.T) {
+	h := newHarness(t)
 	val := qlm.NewPrivKey()
 	h.claim(50_000, val.PubKey())
 	mature(h)
@@ -330,7 +367,7 @@ func TestStakeTakesOverFromBootstrap(t *testing.T) {
 	tx.Sign(val, h.owner)
 	h.next(h.boot, tx)
 	// Stake alone does not count: a wallet with no node behind it must not
-	// take the chain's votes. The bootstrap key carries on.
+	// take the chain's votes. The pioneer carries on.
 	if p := h.s.Proposer(); p != h.boot.PubKey() || len(h.s.Validators()) != 0 {
 		t.Fatal("stake counted before its key joined")
 	}
@@ -342,7 +379,7 @@ func TestStakeTakesOverFromBootstrap(t *testing.T) {
 	if p := h.s.Proposer(); p != val.PubKey() {
 		t.Fatal("the only joined staker should propose")
 	}
-	// The bootstrap key can no longer produce.
+	// The pioneer can no longer produce.
 	b, _, err := h.s.Build(Proposal{Time: h.s.Time + 60, Producer: h.boot.PubKey(), BTCHeight: h.s.BTCHeight, Txs: nil, Claims: nil}, h.ix, true)
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +397,7 @@ func TestStakeTakesOverFromBootstrap(t *testing.T) {
 }
 
 func TestDoubleSpendAndBadSignatureRejected(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	alice, mallory := qlm.NewPrivKey(), qlm.NewPrivKey()
 	h.claim(5000, alice.PubKey())
 	mature(h)

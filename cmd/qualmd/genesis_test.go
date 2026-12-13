@@ -5,46 +5,50 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/nobodyallegedly/qualm/btc"
 	"github.com/nobodyallegedly/qualm/chain"
-	"github.com/nobodyallegedly/qualm/qlm"
 )
 
-func TestInitGenesis(t *testing.T) {
+// The mock's block h is stamped 1,700,000,000 + 600·h, so its median time
+// past is the stamp of block h − 5.
+func mockMTP(h int64) int64 { return 1_700_000_000 + 600*(h-5) }
+
+func TestInitGenesisFollowsTheAnchorRule(t *testing.T) {
 	dir := t.TempDir()
-	k := qlm.NewPrivKey()
-	keyFile := filepath.Join(dir, "validator.key")
-	if err := os.WriteFile(keyFile, []byte(k.Hex()+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	mock := btc.NewMock(btc.ReferenceWindow+150, 12)
 	out := filepath.Join(dir, "genesis.json")
 	ctx := context.Background()
-	if err := initGenesis(ctx, mock, out, "", 0, time.Unix(1_800_000_000, 0)); err == nil {
-		t.Fatal("no key accepted")
-	}
-	if err := initGenesis(ctx, mock, out, keyFile, 0, time.Unix(1_800_000_000, 0)); err != nil {
+	want := int64(btc.ReferenceWindow + 100)
+	// A time between two medians picks the later block.
+	if err := initGenesis(ctx, mock, out, mockMTP(want)-300); err != nil {
 		t.Fatal(err)
 	}
 	var p chain.Params
 	if err := readJSON(out, &p); err != nil {
 		t.Fatal(err)
 	}
-	tip, _ := mock.TipHeight(ctx)
-	if want := tip - anchorConfirmations + 1; p.BTCStartHeight != want {
-		t.Fatalf("anchor height %d, want %d", p.BTCStartHeight, want)
-	}
-	hdr, _ := mock.Header(ctx, p.BTCStartHeight)
-	if p.BTCAnchor != hdr.BlockHash() || p.Bootstrap != k.PubKey() || p.ChainID != "qualm" || p.GenesisTime != 1_800_000_000 {
+	hdr, _ := mock.Header(ctx, want)
+	if p.BTCStartHeight != want || p.BTCAnchor != hdr.BlockHash() || p.GenesisTime != mockMTP(want) || p.ChainID != "qualm" {
 		t.Fatalf("bad genesis %+v", p)
 	}
-	if err := initGenesis(ctx, mock, out, keyFile, 0, time.Now()); err == nil {
+	if err := initGenesis(ctx, mock, out, mockMTP(want)); err == nil {
 		t.Fatal("overwrote an existing genesis")
 	}
 	os.Remove(out)
-	if err := initGenesis(ctx, mock, out, keyFile, tip, time.Now()); err == nil {
-		t.Fatal("anchored to a block that is not final")
+	// Exactly on a median picks that block too.
+	if err := initGenesis(ctx, mock, out, mockMTP(want)); err != nil {
+		t.Fatal(err)
+	}
+	if err := readJSON(out, &p); err != nil || p.BTCStartHeight != want {
+		t.Fatalf("anchor %d, want %d (%v)", p.BTCStartHeight, want, err)
+	}
+	os.Remove(out)
+	tip, _ := mock.TipHeight(ctx)
+	if err := initGenesis(ctx, mock, out, mockMTP(tip)); err == nil {
+		t.Fatal("anchored to a block that is not deep enough")
+	}
+	if err := initGenesis(ctx, mock, out, mockMTP(tip)+600); err == nil {
+		t.Fatal("anchored before the rule's time")
 	}
 }

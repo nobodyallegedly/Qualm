@@ -42,7 +42,7 @@ QUALM_NODE=http://127.0.0.1:7369 ./qlm stake -key v2.key -amount <its balance>
 ```
 
 Once the stake is in a block, the second node joins by itself; from the
-next block the bootstrap key stops counting and the
+next block the first claimant stops producing alone and the
 staker produces; the first node follows. Add more the same way.
 
 ## Against Bitcoin
@@ -79,9 +79,10 @@ builds it; see `web/README.md`. It needs no node.
 
 `deploy/` sets up one Ubuntu server with a pruned bitcoind, `qualmd` as a
 service and the site behind Caddy with HTTPS; see `deploy/README.md`. It is
-not used: there is no live network. To write a mainnet genesis anchored to
-the Bitcoin block with six confirmations:
-`qualmd -init-genesis genesis.json -key validator.key -bitcoind-user …`.
+not used: there is no live network. To write the mainnet genesis, once its
+anchor has six confirmations:
+`qualmd -init-genesis genesis.json -bitcoind-user …`. It takes no key and
+no choice: the anchor follows from the rule below.
 
 ## Layout
 
@@ -137,7 +138,7 @@ the Bitcoin block with six confirmations:
   get back less than their stake lost. More spending never pays validators
   more, at any age of the chain (`chain/queues.go`, `chain.Divide`).
 * **Ledger check.** Every block asserts that the outputs' value plus the
-  carry equals supply, and that supply equals minted + founder share − fees
+  carry equals supply, and that supply equals minted − fees
   destroyed − slashed − pot destroyed. Headers print the pot, M, what each
   queue received, V, the carry and anything destroyed.
 * **Mints.** Each block names the Bitcoin height it has processed claims
@@ -167,16 +168,20 @@ the Bitcoin block with six confirmations:
   nothing exists at launch that was not paid for afterwards. A claim mints
   at face value (capped) in the block that includes it and decays from
   there. Every validator checks at start, and the chain checks in its first
-  block, that its bitcoind has the anchor. The anchor need not be final: a
-  block with about six confirmations at launch keeps the hours before Qualm
-  unclaimable, while claims after it still wait for 100 confirmations.
-* **Founder share φ.** `founder_ppm` and `founder_key` are genesis
-  parameters printed in every header. The default is zero.
+  block, that its bitcoind has the anchor.
+* **The anchor by rule.** The anchor is the first Bitcoin block whose
+  median time past is at or after `anchor_after`, 00:00 UTC on 14 December
+  2026 on mainnet (`chain.MainnetAnchorAfter`). Genesis time is that block's
+  median time past. Nobody picks either; every validator checks both.
+* **No founder.** There is no founder share, no founder key and no
+  bootstrap key. Nothing is minted outside the pot and the claims.
 * **Validation.** A validator rebuilds each block from its proposal (time,
   producer, Bitcoin height, transactions) and requires an identical header
   and body, then requires votes from more than two thirds of stake.
 * **Proposers.** Stake-weighted, seeded by the parent hash, the height and
-  the round. While no stake is live, the genesis `bootstrap` key produces.
+  the round. While no stake is live, the pioneer produces: the key in the
+  first valid in-transaction (`OP_RETURN`) claim in a final Bitcoin block
+  after the anchor. Until such a claim is final there is no block 1.
   Stake is an output of kind `stake`, and it decays like any other.
 * **Live stake only.** Stake counts toward votes, proposing and the
   validators' queue only once its key has joined: a `join` signed by the
@@ -213,7 +218,7 @@ All amounts are integer pangs (1 QLM = 100,000,000 pangs). CORS is open.
 |---|---|
 | `GET /v1/status` | Height, tip, next proposer, Bitcoin heights, supply |
 | `GET /v1/params` | Genesis parameters |
-| `GET /v1/supply` | In existence, minted, founder, fees destroyed, decayed, claims paid, rebates, validators, pot destroyed, staked, the share minted from Bitcoin blocks less than half full, the decay rate; Bitcoin and Scruple columns |
+| `GET /v1/supply` | In existence, minted, fees destroyed, decayed, claims paid, rebates, validators, pot destroyed, staked, the share minted from Bitcoin blocks less than half full, the decay rate; Bitcoin and Scruple columns |
 | `GET /v1/decay` | Current weekly rate, annual loss at that rate, λ, D, last measured use, target, next update |
 | `GET /v1/blocks?before=&limit=` | Recent headers |
 | `GET /v1/blocks/{height or hash}` | A block with its txids, per-tx fees and rebates |
@@ -257,16 +262,15 @@ inputs per block of delay, so wallets leave a margin and may set `expiry`.
 go test ./...
 ```
 
-They cover the decay vectors, the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the founder
-share, rebates and destroyed fees, wash trading losing at least half its fee (by a plain key and by a staked
+They cover the decay vectors, the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the pioneer making the first block, rebates and destroyed fees, wash trading losing at least half its fee (by a plain key and by a staked
 producer), a Bitcoin claim paid under a pang per sat when Qualm is busy and
 in full when idle, validators taking the rest when idle and less than their stake lost when busy, the spenders' half-fee ceiling destroying what it cuts off, a missed proposer forfeiting,
-dust removal, stake taking over from the bootstrap key, forged signatures,
+dust removal, stake taking over from the pioneer, the anchor rule, forged signatures,
 double spends, tampered blocks (skipped claims, inflated settlement, missing
 or foreign votes), Merkle proofs and the 64-byte-transaction defence, BIP-322 against the BIP's own vectors, forward-only issuance (claims at or before the anchor refused by both paths, a wrong anchor refused), after-the-fact claims (pro-rata shares, wrong signer, changed key, missing or repeated parents, depth, OP_RETURN precedence, each input once), median
 fee rates by vbytes, an end-to-end devnet through the API with a restart,
 consensus with four in-process validators (agreement, one down, two down
 halts, an equivocator slashed, inclusion lists forcing a censored
 transaction in), unbonding, and five nodes over HTTP that claim, stake
-through gossip, take over from the bootstrap key, lose one validator and
+through gossip, take over from the first claimant, lose one validator and
 then catch it up after a restart.

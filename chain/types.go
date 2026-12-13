@@ -99,14 +99,13 @@ func (tx *Tx) Sign(key qlm.PrivKey, owner func(OutPoint) (qlm.PubKey, bool)) {
 }
 
 // Mint is the issuance of QLM against a fee paid on Bitcoin. The claimant's
-// output is index 0 of the mint's id; the founder's share, if any, index 1.
+// output is index 0 of the mint's id.
 type Mint struct {
 	Claim     btc.Found  `json:"claim"`
 	Reference int64      `json:"reference_rate"` // sat/kvB
 	Cap       qlm.Amount `json:"cap"`
 	Amount    qlm.Amount `json:"amount"` // the capped claim, put into the pot
 	Paid      qlm.Amount `json:"paid"`   // what the pot paid the claimant
-	Founder   qlm.Amount `json:"founder"`
 }
 
 // ID is the mint's id: a tagged hash of the Bitcoin txid, so each Bitcoin
@@ -125,8 +124,7 @@ func SettlementID(height int64) qlm.Hash {
 }
 
 // InputMint is the issuance of QLM against one input's share of a Bitcoin
-// fee, claimed after the fact. Its output is index 0 of InputMintID; the
-// founder's share, if any, index 1.
+// fee, claimed after the fact. Its output is index 0 of InputMintID.
 type InputMint struct {
 	Ref        btc.InputRef `json:"ref"`
 	BTCHeight  int64        `json:"btc_height"`
@@ -139,7 +137,6 @@ type InputMint struct {
 	Cap        qlm.Amount   `json:"cap"`
 	Amount     qlm.Amount   `json:"amount"` // the capped share, put into the pot
 	Paid       qlm.Amount   `json:"paid"`   // what the pot paid the claimant
-	Founder    qlm.Amount   `json:"founder"`
 }
 
 // InputMintID derives the id of an input's mint, so each input is claimed once.
@@ -199,13 +196,9 @@ type Header struct {
 	Carry        qlm.Amount `json:"carry"`         // dust and forfeits, into the next block's pot
 	Fees         qlm.Amount `json:"fees"`          // destroyed
 	Minted       qlm.Amount `json:"minted"`        // to claimants, against Bitcoin fees
-	Founder      qlm.Amount `json:"founder"`       // to the founder key
 	Supply       qlm.Amount `json:"supply"`        // QLM in existence after this block
 	Staked       qlm.Amount `json:"staked"`        // stake at the end of this block
 	Slashed      qlm.Amount `json:"slashed"`       // stake destroyed for equivocation
-
-	FounderPPM uint32     `json:"founder_ppm"` // φ, in millionths, printed even when zero
-	FounderKey qlm.PubKey `json:"founder_key"`
 
 	DecayPPM uint32      `json:"decay_ppm"` // weekly decay rate applied in this block
 	D        decay.Index `json:"d"`         // decay index after this block, in 2⁻⁶⁴ nats
@@ -228,11 +221,9 @@ func (h *Header) Hash() qlm.Hash {
 	w.Fixed(h.UTXORoot[:])
 	w.I64(h.BTCHeight)
 	w.Fixed(h.Producer[:])
-	for _, a := range []qlm.Amount{h.Pot, h.Rebates, h.ClaimsPaid, h.Validators, h.StakeDecay, h.PotDestroyed, h.Carry, h.Fees, h.Minted, h.Founder, h.Supply, h.Staked, h.Slashed} {
+	for _, a := range []qlm.Amount{h.Pot, h.Rebates, h.ClaimsPaid, h.Validators, h.StakeDecay, h.PotDestroyed, h.Carry, h.Fees, h.Minted, h.Supply, h.Staked, h.Slashed} {
 		w.I64(int64(a))
 	}
-	w.U32(h.FounderPPM)
-	w.Fixed(h.FounderKey[:])
 	w.U32(h.DecayPPM)
 	w.U64(h.D.Int)
 	w.U64(h.D.Frac)
@@ -291,7 +282,6 @@ func (b *Block) BodyRoot() qlm.Hash {
 		w.I64(int64(m.Cap))
 		w.I64(int64(m.Amount))
 		w.I64(int64(m.Paid))
-		w.I64(int64(m.Founder))
 	}
 	w.U32(uint32(len(b.Claims)))
 	for i := range b.Claims {
@@ -310,7 +300,6 @@ func (b *Block) BodyRoot() qlm.Hash {
 		w.I64(int64(m.Cap))
 		w.I64(int64(m.Amount))
 		w.I64(int64(m.Paid))
-		w.I64(int64(m.Founder))
 	}
 	w.U32(uint32(len(b.Evidence)))
 	for _, e := range b.Evidence {

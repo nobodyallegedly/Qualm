@@ -32,7 +32,12 @@ func TestDevnetEndToEnd(t *testing.T) {
 	p.ClaimDepth = 100
 	tip, _ := mock.TipHeight(t.Context())
 	p.BTCStartHeight = tip - p.ClaimDepth + 1
-	p.Bootstrap = val.PubKey()
+	p.AnchorAfter = 0
+	vk := val.PubKey()
+	if _, err := mock.Pay(1, &vk); err != nil { // val is the first claimant
+		t.Fatal(err)
+	}
+	mock.Mine(int(p.ClaimDepth))
 
 	db, _ := store.Open(dir + "/chain.db")
 	n, err := node.New(node.Config{DB: db, Params: p, BTC: mock, Key: &val, Interval: time.Hour})
@@ -77,7 +82,7 @@ func TestDevnetEndToEnd(t *testing.T) {
 	if c := call("POST", "/dev/bitcoin/pay", map[string]any{"key": alice.PubKey().Address(), "fee_sats": 1500, "mine": 100}, &paid); c != 200 {
 		t.Fatalf("pay: %d", c)
 	}
-	step(20)
+	step(40) // the first claimant's 100 confirmations came first
 	var claim struct {
 		Status string
 		Mint   chain.Mint

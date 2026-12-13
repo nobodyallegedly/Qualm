@@ -171,10 +171,17 @@ func setup(t *testing.T, k int) (*chain.State, *btc.Mock, []qlm.PrivKey, chain.P
 	p.UnbondingBlocks = 50
 	p.Decay = decay.Fixed(1000)
 	boot := qlm.NewPrivKey()
-	p.Bootstrap = boot.PubKey()
+	p.AnchorAfter = 0
+	bk := boot.PubKey()
+	if _, err := m.Pay(1, &bk); err != nil { // boot is the first claimant
+		t.Fatal(err)
+	}
+	m.Mine(int(p.ClaimDepth))
 	s, _ := chain.Genesis(p)
 	db, _ := store.Open("")
 	ix, _ := btc.NewIndex(m, db, 0, p.ClaimDepth)
+	_ = ix.Sync(context.Background())
+	s = s.WithPioneer(ix)
 	var joins []chain.Join
 	next := func(txs ...chain.Tx) {
 		t.Helper()
