@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-# Fetches the latest Qualm from GitHub and reinstalls it. Safe at any time.
-set -euo pipefail
-[ "$(id -u)" -eq 0 ] || { echo "run this with sudo" >&2; exit 1; }
-SRC=/opt/qualm-src
-git -C "$SRC" pull --ff-only -q
-exec bash "$SRC/deploy/install.sh"

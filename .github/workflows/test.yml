@@ -13,4 +13,3 @@ jobs:
       - run: GOOS=js GOARCH=wasm go build -o /dev/null ./web/wasm
       - run: for f in web/site/*.js; do node --check "$f"; done
       - run: bash -n web/build.sh && web/build.sh /tmp/site && test -s /tmp/site/qualm.wasm
-      - run: bash -n deploy/install.sh && for f in deploy/bin/*; do bash -n "$f"; done
