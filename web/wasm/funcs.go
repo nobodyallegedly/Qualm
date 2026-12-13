@@ -12,6 +12,7 @@ import (
 
 	"github.com/nobodyallegedly/qualm/btc"
 	"github.com/nobodyallegedly/qualm/qlm"
+	"github.com/nobodyallegedly/qualm/sim"
 	"github.com/nobodyallegedly/qualm/wallet"
 )
 
@@ -25,6 +26,20 @@ var funcs = map[string]func(args []string) (any, error){
 	"send":          send,
 	"txInputs":      txInputs,
 	"assembleClaim": assembleClaim,
+	"simulate":      simulate,
+}
+
+// simulate runs sim.Run on JSON sim.Params.
+func simulate(args []string) (any, error) {
+	s, err := arg(args, 0)
+	if err != nil {
+		return nil, err
+	}
+	var p sim.Params
+	if err := json.Unmarshal([]byte(s), &p); err != nil {
+		return nil, err
+	}
+	return sim.Run(p)
 }
 
 func arg(args []string, n int) (string, error) {
@@ -226,4 +241,3 @@ func sameBlock(tx, cb btc.ProvenTx) error {
 	}
 	return nil
 }
-
