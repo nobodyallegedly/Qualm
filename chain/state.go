@@ -491,21 +491,25 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	}
 
 	// 4. One tap, three queues. The pot P is the decay D plus the pangs M
-	//    claimed against Bitcoin fees. Each queue is paid in proportion to
-	//    what it put in (W = M + F + V), up to its ceiling: claimants one
-	//    pang per pang claimed, spenders half their fee, validators no limit.
+	//    claimed against Bitcoin fees. Claimants and spenders get shares in
+	//    proportion to what they put in (W = M + F + V); a spender keeps at
+	//    most half its fee and the excess is destroyed. Validators take the
+	//    rest, with no limit (see queues.go).
 	P := pot + minted
 	var V qlm.Amount
 	for _, v := range stakeDecay {
 		V += v
 	}
-	W := minted + feeTotal + V
-	var claimsPaid, rebates, validators, destroyed qlm.Amount
-	if W == 0 {
-		destroyed = P
+	asked := make([]qlm.Amount, len(queued))
+	for i, c := range queued {
+		asked[i] = c.m
 	}
-	for _, c := range queued {
-		paid := mulDiv(c.m, min(W, P), W)
+	div := Divide(P, asked, fees, V)
+	var claimsPaid, rebates, validators qlm.Amount
+	destroyed := div.Destroyed
+	G := div.Validators
+	for i, c := range queued {
+		paid := div.Paid[i]
 		claimsPaid += paid
 		if c.mints != nil {
 			(*c.mints)[c.i].Paid = paid
@@ -517,17 +521,13 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		}
 	}
 	for i, f := range fees {
-		r := mulDiv(f, min(W, 2*P), 2*W)
+		r := div.Rebates[i]
 		rebates += r
 		b.TxFees = append(b.TxFees, f)
 		b.TxRebates = append(b.TxRebates, r)
 		if r > 0 {
 			b.Settlement = append(b.Settlement, Output{Value: r, Key: b.Txs[i].RebateTo})
 		}
-	}
-	G := P - claimsPaid - rebates
-	if W > 0 && V == 0 {
-		destroyed = G // nobody staked: the validators' queue has no one in it
 	}
 	if V > 0 {
 		// A proposer that missed its round forfeits; its payment carries.
@@ -545,7 +545,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		}
 		sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
 		for _, k := range keys {
-			pay := mulDiv(G, stakeDecay[k], V)
+			pay := ValidatorPaid(G, stakeDecay[k], V)
 			if missed[k] || pay == 0 {
 				continue
 			}
@@ -701,7 +701,7 @@ func (s *State) checkClaim(c *btc.InputClaim, claims Claims, btcHeight int64) (*
 	m := &InputMint{Ref: v.Ref, BTCHeight: v.Height, Fee: v.Fee, VSize: v.VSize,
 		InputValue: v.InputValue, TotalIn: v.TotalIn, Key: c.Key, Reference: claims.ReferenceRate(v.Height)}
 	m.Cap = qlm.Amount(btc.Cap(v.VSize, m.Reference))
-	m.Amount = mulDiv(min(qlm.Amount(v.Fee), m.Cap), qlm.Amount(v.InputValue), qlm.Amount(v.TotalIn))
+	m.Amount = InputShare(qlm.Amount(v.Fee), m.Cap, qlm.Amount(v.InputValue), qlm.Amount(v.TotalIn))
 	if !s.Params.FounderKey.IsZero() {
 		m.Founder = mulDiv(m.Amount, qlm.Amount(s.Params.FounderPPM), 1_000_000)
 	}
