@@ -294,3 +294,27 @@ i.key.q-destroyed { background: var(--red); border-color: var(--red); }
 
 #yours, #rules { margin-top: 4rem; }
 #mine-table td.hash a { text-decoration: none; }
+
+/* ---------- The landing page and the whitepaper ---------- */
+
+.landing-facts { margin-top: 3rem; }
+.landing-facts .fact h2 { font-size: 1.15rem; }
+.choice section h2 { margin: 1rem 0 0.5rem; }
+.choice section h2 a { text-decoration: none; }
+.choice section p { max-width: 30rem; }
+
+.paper h1 { max-width: var(--measure); font-size: clamp(1.7rem, 4vw, 2.3rem); }
+.toc { max-width: var(--measure); border-top: 1px solid var(--ink); border-bottom: 1px solid var(--rule); padding: 0.6rem 0; margin: 1.4rem 0 0.6rem; font-size: 0.95rem; }
+.toc ol { list-style: none; margin: 0; padding: 0; columns: 2 14rem; column-gap: 2rem; }
+.toc li { padding: 0.15rem 0; break-inside: avoid; }
+.toc a { text-decoration: none; }
+.paper article h2 { scroll-margin-top: 1rem; }
+.paper article ul, .paper article ol { padding-left: 1.3rem; }
+.paper article li { margin-bottom: 0.35rem; }
+.paper article table { margin: 1rem 0 1.4rem; font-size: 0.92rem; }
+.paper article .scroll { max-width: var(--wide); }
+.paper article em { font-style: italic; }
+.paper article blockquote { margin: 1.4rem 0; padding-left: 1rem; border-left: 3px solid var(--ink); }
+.paper math[display="block"] { margin: 1.2rem 0; font-size: 1.1rem; overflow-x: auto; overflow-y: hidden; }
+.paper article > p:first-of-type em { color: var(--ink-2); }
+math { font-family: "STIX Two Math", "Cambria Math", var(--serif); }
