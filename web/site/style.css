@@ -79,6 +79,7 @@ a:hover { text-decoration-color: var(--ink); }
   text-decoration: none;
   line-height: 1;
 }
+.wordmark .sign { height: 0.86em; width: auto; vertical-align: -0.06em; margin-right: 0.22em; }
 .tagline { display: block; font-style: italic; font-size: 0.9rem; color: var(--ink-2); margin-top: 0.3rem; font-weight: 400; letter-spacing: 0; }
 nav.primary { display: flex; gap: 1.4rem; font-size: 1rem; }
 nav.primary a { text-decoration: none; padding-bottom: 0.15rem; border-bottom: 1px solid transparent; }
@@ -318,3 +319,8 @@ i.key.q-destroyed { background: var(--red); border-color: var(--red); }
 .paper math[display="block"] { margin: 1.2rem 0; font-size: 1.1rem; overflow-x: auto; overflow-y: hidden; }
 .paper article > p:first-of-type em { color: var(--ink-2); }
 math { font-family: "STIX Two Math", "Cambria Math", var(--serif); }
+
+/* The sign, on the landing page. */
+.sign-note { display: flex; gap: 1.4rem; align-items: center; max-width: var(--measure); margin: 2.4rem 0 0; border-top: 1px solid var(--rule); padding-top: 1.2rem; }
+.sign-note img { height: 4.2rem; width: auto; flex: none; }
+.sign-note p { margin: 0; color: var(--ink-2); }
