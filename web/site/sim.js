@@ -44,7 +44,14 @@ function loadEngine() {
       try {
         window.qualmReady = () => resolve(window.qualm);
         const go = new window.Go();
-        const res = await WebAssembly.instantiateStreaming(fetch("qualm.wasm"), go.importObject);
+        let res;
+        try {
+          res = await WebAssembly.instantiateStreaming(fetch("qualm.wasm"), go.importObject);
+        } catch {
+          // A server that does not label .wasm as application/wasm.
+          const bytes = await (await fetch("qualm.wasm")).arrayBuffer();
+          res = await WebAssembly.instantiate(bytes, go.importObject);
+        }
         go.run(res.instance);
       } catch (e) {
         reject(e);

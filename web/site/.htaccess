@@ -1,0 +1,11 @@
+# For Apache hosts (Infomaniak and most shared hosting): serve the
+# validator's code with the right type, compressed, and the page fresh.
+AddType application/wasm .wasm
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE application/wasm application/javascript text/javascript text/css text/html
+</IfModule>
+<IfModule mod_headers.c>
+  <FilesMatch "\.(html|js|wasm|css)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>
