@@ -284,3 +284,7 @@ halts, an equivocator slashed, inclusion lists forcing a censored
 transaction in), unbonding, and five nodes over HTTP that claim, stake
 through gossip, take over from the first claimant, lose one validator and
 then catch it up after a restart.
+
+## Licence
+
+MIT, as Bitcoin. See `LICENSE`. The fonts in `web/site/fonts` are under the SIL Open Font License.
