@@ -38,27 +38,33 @@ type Params struct {
 	// and how old evidence of equivocation may be.
 	UnbondingBlocks int64 `json:"unbonding_blocks"`
 
-	// FounderPPM is the founder's share φ, in millionths of each claim,
-	// minted on top of the claim to FounderKey. It is printed in every header.
-	FounderPPM uint32     `json:"founder_ppm"`
-	FounderKey qlm.PubKey `json:"founder_key"`
-
 	// Decay is the adaptive decay rule. Its rate starts at the ceiling.
 	Decay decay.Rule `json:"decay"`
 
-	// Bootstrap produces blocks while no QLM is staked: at genesis, there is
-	// nothing to stake.
-	Bootstrap qlm.PubKey `json:"bootstrap"`
+	// AnchorAfter fixes the anchor by rule: it is the first Bitcoin block
+	// whose median time past is at or after this Unix time. Median time past
+	// never decreases, and no single miner can move it, so nobody chooses
+	// the anchor; the rule does. Genesis time is the anchor's median time
+	// past. There is no founder and no bootstrap key: while nothing is
+	// staked, the pioneer (see State.Pioneer) produces blocks.
+	AnchorAfter int64 `json:"anchor_after"`
 	// AbsentBlocks is how long a validator may go without a precommit in a
 	// block's last commit before its stake stops counting. 0: never.
 	AbsentBlocks int64 `json:"absent_blocks"`
 }
 
-// DefaultParams are mainnet's parameters, less the keys and start height.
+// MainnetAnchorAfter is 00:00 UTC on 14 December 2026, the first midnight
+// after the whitepaper's publication. Mainnet's anchor is the first Bitcoin
+// block whose median time past reaches it.
+const MainnetAnchorAfter = 1_797_206_400
+
+// DefaultParams are mainnet's parameters, less the anchor, which the rule
+// picks from Bitcoin.
 func DefaultParams() Params {
 	return Params{ChainID: "qualm", BlockSeconds: 60, ClaimDepth: 100, MaxBTCBlocksPerBlock: 6, MaxTxsPerBlock: 5000,
 		UnbondingBlocks: 2 * decay.BlocksPerWeek, AbsentBlocks: 1440,
-		Decay: decay.DefaultRule()}
+		AnchorAfter: MainnetAnchorAfter,
+		Decay:       decay.DefaultRule()}
 }
 
 // CheckAnchor checks that the validator's Bitcoin has the anchor block
@@ -77,6 +83,19 @@ func (p Params) CheckAnchor(claims Claims) error {
 	if got := hdr.BlockHash(); got != p.BTCAnchor {
 		return fmt.Errorf("bitcoin block %d is %s, but genesis is anchored to %s", p.BTCStartHeight, got, p.BTCAnchor)
 	}
+	if p.AnchorAfter == 0 {
+		return nil // a devnet, anchored by hand
+	}
+	ok, err := btc.IsAnchor(claims.HeaderAt, p.BTCStartHeight, p.AnchorAfter)
+	if err != nil {
+		return fmt.Errorf("checking the anchor rule: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("bitcoin block %d is not the first with a median time past at or after %d", p.BTCStartHeight, p.AnchorAfter)
+	}
+	if mtp, _ := btc.MedianTimePast(claims.HeaderAt, p.BTCStartHeight); p.GenesisTime != mtp {
+		return fmt.Errorf("genesis time %d is not the anchor's median time past %d", p.GenesisTime, mtp)
+	}
 	return nil
 }
 
@@ -92,7 +111,6 @@ type Claims interface {
 // Totals are running sums since genesis.
 type Totals struct {
 	Minted  qlm.Amount `json:"minted"`
-	Founder qlm.Amount `json:"founder"`
 	Fees    qlm.Amount `json:"fees_destroyed"`
 	Decayed qlm.Amount `json:"decayed"`
 	Rebates qlm.Amount `json:"rebates"`
@@ -118,7 +136,13 @@ type ClaimRecord struct {
 
 // State is the ledger after a block.
 type State struct {
-	Params    Params
+	Params Params
+	// Pioneer is the key named by the first in-transaction claim on Bitcoin
+	// after the anchor. While nothing is staked, the pioneer alone produces
+	// and votes. It is found from Bitcoin, the same for every node, once
+	// that claim is final (see WithPioneer); it is zero until then, and no
+	// block can be made.
+	Pioneer   qlm.PubKey
 	Height    int64
 	Tip       qlm.Hash
 	Time      int64
@@ -157,7 +181,6 @@ type State struct {
 func Genesis(p Params) (*State, *Block) {
 	b := &Block{Header: Header{
 		ChainID: p.ChainID, Height: 0, Time: p.GenesisTime, BTCHeight: p.BTCStartHeight,
-		FounderPPM: p.FounderPPM, FounderKey: p.FounderKey,
 		DecayPPM: p.Decay.CeilingPPM, NextDecayPPM: p.Decay.CeilingPPM,
 	}}
 	b.Header.BodyRoot = b.BodyRoot()
@@ -170,6 +193,42 @@ func Genesis(p Params) (*State, *Block) {
 		DecayPPM: p.Decay.CeilingPPM, Lambda: decay.Lambda(p.Decay.CeilingPPM),
 	}
 	return s, b
+}
+
+// FindPioneer returns the key named by the first in-transaction claim with a
+// valid key in a final Bitcoin block after the anchor, in Bitcoin order, and
+// that block's height. ok is false while there is none.
+func FindPioneer(p Params, claims Claims) (key qlm.PubKey, height int64, ok bool) {
+	if claims == nil {
+		return qlm.PubKey{}, 0, false
+	}
+	for h := p.BTCStartHeight + 1; h <= claims.Final(); h++ {
+		sc, found := claims.Get(h)
+		if !found {
+			return qlm.PubKey{}, 0, false
+		}
+		for _, f := range sc.Claims {
+			if _, err := schnorr.ParsePubKey(f.Key[:]); err == nil {
+				return f.Key, h, true
+			}
+		}
+	}
+	return qlm.PubKey{}, 0, false
+}
+
+// WithPioneer returns s with its pioneer filled in from Bitcoin, if it was
+// not yet known and now is. Otherwise it returns s unchanged.
+func (s *State) WithPioneer(claims Claims) *State {
+	if !s.Pioneer.IsZero() {
+		return s
+	}
+	k, _, ok := FindPioneer(s.Params, claims)
+	if !ok {
+		return s
+	}
+	c := *s
+	c.Pioneer = k
+	return &c
 }
 
 // Clone copies the state so a block can be tried without harming it.
@@ -261,6 +320,7 @@ func (e *ErrTx) Error() string { return fmt.Sprintf("tx %d: %v", e.Index, e.Err)
 // block and state. If strict is false, invalid transactions are dropped
 // instead of failing the block, which is how producers assemble blocks.
 func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, error) {
+	s = s.WithPioneer(claims)
 	n := s.Clone()
 	h := s.Height + 1
 	if p.Time <= s.Time {
@@ -429,7 +489,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	}
 
 	// 3. Mints for every in-transaction claim in the Bitcoin blocks passed.
-	var minted, founder qlm.Amount
+	var minted qlm.Amount
 	for bh := s.BTCHeight + 1; bh <= p.BTCHeight; bh++ {
 		sc, ok := claims.Get(bh)
 		if !ok {
@@ -445,18 +505,11 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 			if _, err := schnorr.ParsePubKey(f.Key[:]); err != nil {
 				m.Amount = 0 // the claim names no spendable key; it is used up
 			}
-			if !s.Params.FounderKey.IsZero() {
-				m.Founder = mulDiv(m.Amount, qlm.Amount(s.Params.FounderPPM), 1_000_000)
-			}
 			id := m.ID()
 			queued = append(queued, claimOut{OutPoint{id, 0}, f.Key, m.Amount, &b.Mints, len(b.Mints)})
-			if m.Founder > 0 {
-				outs = append(outs, created{OutPoint{id, 1}, &UTXO{Output{Value: m.Founder, Key: s.Params.FounderKey}, h, d}})
-			}
 			n.Claimed[f.Txid] = ClaimRecord{h, id}
 			n.Totals.BTCFees += f.Fee
 			minted += m.Amount
-			founder += m.Founder
 			if f.BlockWeight*2 < btc.MaxBlockWeight {
 				n.Totals.MintedHalfEmpty += m.Amount
 			}
@@ -476,16 +529,12 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		}
 		id := InputMintID(m.Ref)
 		queued = append(queued, claimOut{OutPoint{id, 0}, m.Key, m.Amount, nil, len(b.InputMints)})
-		if m.Founder > 0 {
-			outs = append(outs, created{OutPoint{id, 1}, &UTXO{Output{Value: m.Founder, Key: s.Params.FounderKey}, h, d}})
-		}
 		n.ClaimedInputs[m.Ref] = ClaimRecord{h, id}
 		n.Totals.BTCFees += int64(mulDiv(qlm.Amount(m.Fee), qlm.Amount(m.InputValue), qlm.Amount(m.TotalIn)))
 		if w, ok := claims.WeightAt(m.BTCHeight); ok && w*2 < btc.MaxBlockWeight {
 			n.Totals.MintedHalfEmpty += m.Amount
 		}
 		minted += m.Amount
-		founder += m.Founder
 		b.Claims = append(b.Claims, *c)
 		b.InputMints = append(b.InputMints, *m)
 	}
@@ -566,12 +615,11 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 	}
 
 	// 5. The ledger.
-	n.Supply = s.Supply - feeTotal - slashed + minted + founder - destroyed
+	n.Supply = s.Supply - feeTotal - slashed + minted - destroyed
 	n.Carry = carry
 	n.Totals.Slashed += slashed
 	n.Height, n.Time, n.BTCHeight = h, p.Time, p.BTCHeight
 	n.Totals.Minted += minted
-	n.Totals.Founder += founder
 	n.Totals.Fees += feeTotal
 	n.Totals.Decayed += pot
 	n.Totals.Rebates += rebates
@@ -623,8 +671,7 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 		BTCHeight: p.BTCHeight, Producer: p.Producer,
 		Pot: pot, Rebates: rebates, ClaimsPaid: claimsPaid, Validators: validators, StakeDecay: V,
 		PotDestroyed: destroyed, Carry: carry, Fees: feeTotal,
-		Minted: minted, Founder: founder, Supply: n.Supply, Staked: staked, Slashed: slashed, Round: p.Round,
-		FounderPPM: s.Params.FounderPPM, FounderKey: s.Params.FounderKey,
+		Minted: minted, Supply: n.Supply, Staked: staked, Slashed: slashed, Round: p.Round,
 		DecayPPM: s.DecayPPM, D: d, Use: use, NextDecayPPM: n.DecayPPM,
 	}
 	b.Header.BodyRoot = b.BodyRoot()
@@ -702,9 +749,6 @@ func (s *State) checkClaim(c *btc.InputClaim, claims Claims, btcHeight int64) (*
 		InputValue: v.InputValue, TotalIn: v.TotalIn, Key: c.Key, Reference: claims.ReferenceRate(v.Height)}
 	m.Cap = qlm.Amount(btc.Cap(v.VSize, m.Reference))
 	m.Amount = InputShare(qlm.Amount(v.Fee), m.Cap, qlm.Amount(v.InputValue), qlm.Amount(v.TotalIn))
-	if !s.Params.FounderKey.IsZero() {
-		m.Founder = mulDiv(m.Amount, qlm.Amount(s.Params.FounderPPM), 1_000_000)
-	}
 	return m, nil
 }
 
@@ -794,6 +838,7 @@ func (s *State) checkTx(tx *Tx, h int64, d decay.Index, memo decay.Memo) (qlm.Am
 // recomputes the block from its proposal and requires an identical header
 // and body; then it checks the votes.
 func (s *State) Apply(b *Block, claims Claims) (*State, error) {
+	s = s.WithPioneer(claims)
 	if b.Header.Height != s.Height+1 || b.Header.Prev != s.Tip {
 		return nil, errors.New("block does not extend the tip")
 	}
@@ -810,6 +855,7 @@ func (s *State) Apply(b *Block, claims Claims) (*State, error) {
 // Validate checks everything about a block except its votes, and returns
 // the state after it. Validators run it on a proposal before voting for it.
 func (s *State) Validate(b *Block, claims Claims) (*State, error) {
+	s = s.WithPioneer(claims)
 	if b.Header.Height != s.Height+1 || b.Header.Prev != s.Tip {
 		return nil, errors.New("block does not extend the tip")
 	}

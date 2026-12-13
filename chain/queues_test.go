@@ -22,7 +22,7 @@ func (h *harness) spendAll(from qlm.PrivKey, fee qlm.Amount) Tx {
 // in fees than holders lose to decay, the pot cannot pay every queue in
 // full, and a Bitcoin claim returns less than a pang per satoshi.
 func TestBusyQualmPaysClaimsUnderOnePangPerSat(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	alice, bob := qlm.NewPrivKey(), qlm.NewPrivKey()
 	h.claim(100_000, alice.PubKey())
 	mature(h)
@@ -57,7 +57,7 @@ func TestBusyQualmPaysClaimsUnderOnePangPerSat(t *testing.T) {
 // traffic, claimants get a pang per satoshi and validators everyone's decay.
 func TestIdleQualmPaysClaimsInFullAndValidatorsTheRest(t *testing.T) {
 	// A steep rate, so a small test stake loses whole pangs every block.
-	h := newHarnessRule(t, 0, qlm.PubKey{}, decay.Fixed(500_000))
+	h := newHarnessRule(t, decay.Fixed(500_000))
 	val, carol := qlm.NewPrivKey(), qlm.NewPrivKey()
 	h.stakeFor(val, 200_000)
 	for i := 0; i < 20; i++ {
@@ -94,7 +94,7 @@ func TestIdleQualmPaysClaimsInFullAndValidatorsTheRest(t *testing.T) {
 // TestMissedProposerForfeits: a validator whose round passed without its
 // proposal gets nothing in the block; its share carries to the next pot.
 func TestMissedProposerForfeits(t *testing.T) {
-	h := newHarnessRule(t, 0, qlm.PubKey{}, decay.Fixed(500_000))
+	h := newHarnessRule(t, decay.Fixed(500_000))
 	v1, v2 := qlm.NewPrivKey(), qlm.NewPrivKey()
 	h.claim(100_000, v1.PubKey())
 	h.claim(100_000, v2.PubKey())
@@ -139,7 +139,7 @@ func TestMissedProposerForfeits(t *testing.T) {
 // TestWashTradingByAValidator: a staked producer trading with itself pays
 // the fee, recovers at most half, and its validator share can only fall.
 func TestWashTradingByAValidator(t *testing.T) {
-	h := newHarnessRule(t, 0, qlm.PubKey{}, decay.Fixed(500_000))
+	h := newHarnessRule(t, decay.Fixed(500_000))
 	val, trader := qlm.NewPrivKey(), qlm.NewPrivKey()
 	h.stakeFor(val, 200_000)
 	h.claim(200_000, trader.PubKey())

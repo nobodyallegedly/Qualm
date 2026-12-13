@@ -83,7 +83,8 @@ type evidenceKey struct {
 }
 
 // Weights returns voting stake by key for the next block. While nothing is
-// staked, the bootstrap key alone votes, with weight 1.
+// staked, the pioneer alone votes, with weight 1; before the pioneer is
+// known, nobody does.
 func (s *State) Weights() (map[qlm.PubKey]qlm.Amount, qlm.Amount) {
 	m := map[qlm.PubKey]qlm.Amount{}
 	var total qlm.Amount
@@ -91,8 +92,8 @@ func (s *State) Weights() (map[qlm.PubKey]qlm.Amount, qlm.Amount) {
 		m[v.Key] = v.Stake
 		total += v.Stake
 	}
-	if total == 0 {
-		m[s.Params.Bootstrap] = 1
+	if total == 0 && !s.Pioneer.IsZero() {
+		m[s.Pioneer] = 1
 		total = 1
 	}
 	return m, total
@@ -107,7 +108,7 @@ func (s *State) ProposerAt(round int32) qlm.PubKey {
 		total += uint64(v.Stake)
 	}
 	if total == 0 {
-		return s.Params.Bootstrap
+		return s.Pioneer // zero, and so nobody, until the pioneer is known
 	}
 	var w qlm.Writer
 	w.Fixed(s.Tip[:])

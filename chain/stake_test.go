@@ -50,7 +50,7 @@ func (h *harness) stakeOps(k qlm.PubKey, kind OutKind) []OutPoint {
 }
 
 func TestUnbonding(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	val := qlm.NewPrivKey()
 	h.stakeFor(val, 50_000)
 	op := h.stakeOps(val.PubKey(), Stake)[0]
@@ -96,7 +96,7 @@ func TestUnbonding(t *testing.T) {
 }
 
 func TestEquivocationIsSlashed(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	val := qlm.NewPrivKey()
 	h.stakeFor(val, 50_000)
 	staked := h.s.Value(h.s.UTXOs[h.stakeOps(val.PubKey(), Stake)[0]])

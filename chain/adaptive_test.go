@@ -19,7 +19,7 @@ func (h *harness) runWeek(producer qlm.PrivKey) *Block {
 }
 
 func TestFixedRuleNeverMoves(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	h.claim(100_000, qlm.NewPrivKey().PubKey())
 	b := h.runWeek(h.boot)
 	if b.Header.DecayPPM != 1000 || b.Header.NextDecayPPM != 1000 {
@@ -31,7 +31,7 @@ func TestFixedRuleNeverMoves(t *testing.T) {
 }
 
 func TestIdleEconomyStaysAtCeiling(t *testing.T) {
-	h := newHarnessRule(t, 0, qlm.PubKey{}, decay.DefaultRule())
+	h := newHarnessRule(t, decay.DefaultRule())
 	h.claim(100_000, qlm.NewPrivKey().PubKey())
 	b := h.runWeek(h.boot)
 	if b.Header.DecayPPM != 2300 || b.Header.Use != 0 || b.Header.NextDecayPPM != 2300 {
@@ -40,7 +40,7 @@ func TestIdleEconomyStaysAtCeiling(t *testing.T) {
 }
 
 func TestBusyEconomyStepsDown(t *testing.T) {
-	h := newHarnessRule(t, 0, qlm.PubKey{}, decay.DefaultRule())
+	h := newHarnessRule(t, decay.DefaultRule())
 	alice := qlm.NewPrivKey()
 	h.claim(150_000, alice.PubKey())
 	mature(h)

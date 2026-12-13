@@ -23,7 +23,7 @@ func (h *harness) stakeOnly(key qlm.PrivKey, fee int64) {
 }
 
 func TestJoinsAreChecked(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	val, stranger := qlm.NewPrivKey(), qlm.NewPrivKey()
 	h.stakeOnly(val, 50_000)
 	try := func(j Join) error {
@@ -56,7 +56,7 @@ func TestJoinsAreChecked(t *testing.T) {
 // TestAbsentValidatorDropsOut: a validator that stops precommitting stops
 // counting after AbsentBlocks, keeps its stake, and can join again.
 func TestAbsentValidatorDropsOut(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	h.s.Params.AbsentBlocks = 5
 	big, small := qlm.NewPrivKey(), qlm.NewPrivKey()
 	h.stakeOnly(big, 200_000)

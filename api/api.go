@@ -123,7 +123,6 @@ func (s *Server) supply(w http.ResponseWriter, _ *http.Request) {
 		"in_existence": st.Supply,
 		// QLM minted: the Bitcoin fees someone has come forward to claim.
 		"minted":         t.Minted,
-		"founder":        t.Founder,
 		"fees_destroyed": t.Fees,
 		"decayed":        t.Decayed,
 		"rebates":        t.Rebates,
@@ -316,7 +315,7 @@ func (s *Server) validators(w http.ResponseWriter, _ *http.Request) {
 		out = append(out, view{v, float64(v.Stake) / float64(total)})
 	}
 	writeJSON(w, 200, map[string]any{"height": st.Height, "total_stake": total, "validators": out,
-		"bootstrap": st.Params.Bootstrap, "next_proposer": st.Proposer()})
+		"pioneer": st.Pioneer, "next_proposer": st.Proposer()})
 }
 
 func (s *Server) claim(w http.ResponseWriter, r *http.Request) {

@@ -51,11 +51,9 @@ func main() {
 		btcURL    = flag.String("bitcoind", "http://127.0.0.1:8332", "bitcoind JSON-RPC URL")
 		btcUser   = flag.String("bitcoind-user", "", "bitcoind RPC user")
 		btcPass   = flag.String("bitcoind-pass", "", "bitcoind RPC password (or env QUALM_BITCOIND_PASS)")
-		founderK  = flag.String("dev-founder-key", "", "devnet only: founder key")
-		founderPP = flag.Uint("dev-founder-ppm", 0, "devnet only: founder share φ in millionths")
 		peersFlag = flag.String("peers", "", "comma-separated base URLs of other nodes, e.g. http://10.0.0.2:7368")
-		initGen   = flag.String("init-genesis", "", "write a mainnet genesis file anchored to bitcoind's tip less 5 blocks, with -key as the bootstrap key, and exit")
-		anchorH   = flag.Int64("anchor-height", 0, "with -init-genesis: anchor to this Bitcoin height instead of the newest final block")
+		initGen   = flag.String("init-genesis", "", "write mainnet's genesis file, with the anchor the rule picks from bitcoind, and exit")
+		anchorAft = flag.Int64("anchor-after", chain.MainnetAnchorAfter, "with -init-genesis: the anchor rule's time (tests only; mainnet's is fixed)")
 	)
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -64,7 +62,7 @@ func main() {
 			*btcPass = os.Getenv("QUALM_BITCOIND_PASS")
 		}
 		src := &btc.RPCSource{URL: *btcURL, User: *btcUser, Pass: *btcPass}
-		if err := initGenesis(context.Background(), src, *initGen, *keyFile, *anchorH, time.Now()); err != nil {
+		if err := initGenesis(context.Background(), src, *initGen, *anchorAft); err != nil {
 			log.Error("init-genesis", "err", err)
 			os.Exit(1)
 		}
@@ -75,13 +73,13 @@ func main() {
 			peers = append(peers, p)
 		}
 	}
-	if err := run(log, *datadir, *listen, *dev, *interval, *genesis, *keyFile, *btcURL, *btcUser, *btcPass, *founderK, uint32(*founderPP)); err != nil {
+	if err := run(log, *datadir, *listen, *dev, *interval, *genesis, *keyFile, *btcURL, *btcUser, *btcPass); err != nil {
 		log.Error("qualmd stopped", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, datadir, listen string, dev bool, interval time.Duration, genesisFile, keyFile, btcURL, btcUser, btcPass, founderKey string, founderPPM uint32) error {
+func run(log *slog.Logger, datadir, listen string, dev bool, interval time.Duration, genesisFile, keyFile, btcURL, btcUser, btcPass string) error {
 	if err := os.MkdirAll(datadir, 0o700); err != nil {
 		return err
 	}
@@ -126,13 +124,14 @@ func run(log *slog.Logger, datadir, listen string, dev bool, interval time.Durat
 				return err
 			}
 			params.BTCAnchor = anchor.BlockHash()
-			params.Bootstrap = k.PubKey()
-			if founderKey != "" {
-				if params.FounderKey, err = qlm.ParsePubKey(founderKey); err != nil {
-					return err
-				}
-				params.FounderPPM = founderPPM
+			params.AnchorAfter = 0 // a devnet is anchored by hand
+			// The devnet's validator is its pioneer: it pays the first
+			// in-transaction claim after the anchor, and that claim is final.
+			pk := k.PubKey()
+			if _, err := mock.Pay(1000, &pk); err != nil {
+				return err
 			}
+			mock.Mine(int(params.ClaimDepth))
 			data, _ := node.GenesisJSON(params)
 			if err := os.WriteFile(gpath, data, 0o644); err != nil {
 				return err
@@ -223,50 +222,42 @@ func run(log *slog.Logger, datadir, listen string, dev bool, interval time.Durat
 
 var peers []string
 
-// anchorConfirmations is how deep the default anchor is: six confirmations,
-// so a stale tip cannot strand genesis, and only about an hour of Bitcoin
-// fees before launch become claimable.
+// anchorConfirmations is how deep the anchor must be before genesis is
+// written, so a stale tip cannot strand genesis.
 const anchorConfirmations = 6
 
-// initGenesis writes mainnet's genesis: the default parameters, anchored to
-// the Bitcoin block with six confirmations (or to anchorHeight), with
-// the validator key as the bootstrap producer. It refuses to overwrite a
+// initGenesis writes mainnet's genesis. Nothing in it is chosen: the anchor
+// is the first Bitcoin block whose median time past is at or after after,
+// and genesis time is that median time past. There is no key in it, because
+// there is no founder and no bootstrap producer. It refuses to overwrite a
 // genesis file, since a chain has exactly one.
-func initGenesis(ctx context.Context, src btc.Source, out, keyFile string, anchorHeight int64, now time.Time) error {
-	if keyFile == "" {
-		return errors.New("-init-genesis needs -key: the bootstrap validator's key")
-	}
+func initGenesis(ctx context.Context, src btc.Source, out string, after int64) error {
 	if _, err := os.Stat(out); err == nil {
 		return fmt.Errorf("%s exists; a chain has one genesis", out)
 	}
-	data, err := os.ReadFile(keyFile)
-	if err != nil {
-		return err
-	}
-	k, err := qlm.PrivKeyFromHex(strings.TrimSpace(string(data)))
-	if err != nil {
-		return fmt.Errorf("read key: %w", err)
-	}
 	params := chain.DefaultParams()
+	params.AnchorAfter = after
 	tip, err := src.TipHeight(ctx)
 	if err != nil {
 		return fmt.Errorf("bitcoind: %w", err)
 	}
-	deepest := tip - anchorConfirmations + 1
-	if anchorHeight == 0 {
-		anchorHeight = deepest
-	}
-	if anchorHeight > deepest || anchorHeight <= btc.ReferenceWindow {
-		return fmt.Errorf("anchor height %d needs %d confirmations and %d blocks before it (tip %d)", anchorHeight, anchorConfirmations, btc.ReferenceWindow, tip)
-	}
-	hdr, err := src.Header(ctx, anchorHeight)
+	h, mtp, err := btc.FindAnchor(ctx, src, tip, after)
 	if err != nil {
-		return fmt.Errorf("bitcoin anchor %d: %w", anchorHeight, err)
+		return err
 	}
-	params.GenesisTime = now.Unix()
-	params.BTCStartHeight = anchorHeight
+	if tip-h+1 < anchorConfirmations {
+		return fmt.Errorf("the anchor, bitcoin block %d, has %d confirmations; wait for %d", h, tip-h+1, anchorConfirmations)
+	}
+	if h <= btc.ReferenceWindow {
+		return fmt.Errorf("anchor height %d needs %d blocks before it", h, btc.ReferenceWindow)
+	}
+	hdr, err := src.Header(ctx, h)
+	if err != nil {
+		return fmt.Errorf("bitcoin anchor %d: %w", h, err)
+	}
+	params.GenesisTime = mtp
+	params.BTCStartHeight = h
 	params.BTCAnchor = hdr.BlockHash()
-	params.Bootstrap = k.PubKey()
 	js, err := node.GenesisJSON(params)
 	if err != nil {
 		return err
@@ -274,8 +265,8 @@ func initGenesis(ctx context.Context, src btc.Source, out, keyFile string, ancho
 	if err := os.WriteFile(out, js, 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("genesis written to %s\nanchor: bitcoin block %d, %s\nbootstrap validator: %s\n",
-		out, anchorHeight, params.BTCAnchor, k.PubKey().Address())
+	fmt.Printf("genesis written to %s\nanchor: bitcoin block %d, %s\ngenesis time: %d\n",
+		out, h, params.BTCAnchor, mtp)
 	return nil
 }
 

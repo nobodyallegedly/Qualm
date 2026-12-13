@@ -151,8 +151,9 @@ func (n *Node) Index() *btc.Index { return n.ix }
 
 // State returns the current ledger. Callers must not modify it.
 func (n *Node) State() *chain.State {
-	n.mu.RLock()
-	defer n.mu.RUnlock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.state = n.state.WithPioneer(n.ix)
 	return n.state
 }
 
@@ -381,6 +382,7 @@ var ErrNotOurTurn = errors.New("not this validator's turn")
 func (n *Node) Produce(now time.Time) (*chain.Block, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.state = n.state.WithPioneer(n.ix)
 	s := n.state
 	if n.cfg.Key == nil || s.Proposer() != n.cfg.Key.PubKey() {
 		return nil, ErrNotOurTurn

@@ -64,10 +64,15 @@ func TestNetworkOfValidators(t *testing.T) {
 	p.BTCStartHeight = 18
 	p.UnbondingBlocks = 50
 	p.Decay = decay.Fixed(1000)
-	p.Bootstrap = boot.PubKey()
+	p.AnchorAfter = 0
+	bk := boot.PubKey()
+	if _, err := mock.Pay(1, &bk); err != nil { // node 0 is the first claimant
+		t.Fatal(err)
+	}
+	mock.Mine(int(p.ClaimDepth))
 	p.GenesisTime = time.Now().Unix() - 10
 
-	const k = 5 // node 0 is the bootstrap key
+	const k = 5 // node 0 is the first claimant
 	keys := []qlm.PrivKey{boot}
 	for i := 1; i < k; i++ {
 		keys = append(keys, qlm.NewPrivKey())

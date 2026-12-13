@@ -66,7 +66,7 @@ func (h *harness) inputClaim(txid [32]byte, input uint32, k btcKey, to qlm.PubKe
 }
 
 func TestAfterTheFactClaimsSplitTheFeeByInputValue(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	a, b := newP2WPKH(), newP2TR()
 	tx := h.spend(3000, []btcKey{a, b}, []int64{100_000, 300_000})
 	txid := tx.TxHash()
@@ -95,7 +95,7 @@ func TestAfterTheFactClaimsSplitTheFeeByInputValue(t *testing.T) {
 }
 
 func TestClaimsMustBeSignedByTheInputsOwner(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	a, b := newP2WPKH(), newP2WPKH()
 	tx := h.spend(3000, []btcKey{a, b}, []int64{100_000, 100_000})
 	mature(h)
@@ -134,7 +134,7 @@ func TestClaimsMustBeSignedByTheInputsOwner(t *testing.T) {
 }
 
 func TestOpReturnClaimsTakePrecedence(t *testing.T) {
-	h := newHarness(t, 0, qlm.PubKey{})
+	h := newHarness(t)
 	key := qlm.NewPrivKey().PubKey()
 	id2, _ := h.btc.Pay(2000, &key)
 	h.btc.Mine(int(h.s.Params.ClaimDepth))
