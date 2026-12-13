@@ -114,17 +114,21 @@ write a mainnet genesis anchored to the Bitcoin block with six confirmations:
   outputs lost to decay (with rounding residue, removed dust and last
   block's carry), M the pangs claimed against Bitcoin fees in the block. With
   F the block's Qualm fees and V what staked outputs lost to decay,
-  W = M + F + V, and each queue is paid in proportion to what it put in, up
-  to its ceiling:
-  claimant j gets `floor(mⱼ · min(W, P) / W)` (at most a pang per sat);
-  spender i gets `floor(fᵢ · min(W, 2P) / (2W))` (at most half its fee, to
-  its `rebate_to` key); validators share G = P − claims − rebates by their
-  own stake's decay, `floor(G · vₖ / V)`, with no ceiling. If W = 0 the pot is
-  destroyed; if nothing is staked, G is. A proposer whose round passed
-  without its block forfeits its share, and that and rounding dust carry
-  into the next pot. Only M adds to supply; fees are destroyed. When Qualm is
-  idle, claims are paid in full and validators take everyone's decay; when
-  it is busy, a Bitcoin claim pays less than a pang per sat.
+  W = M + F + V. Claimants and spenders each get their share in proportion
+  to what they put in, `floor(x · min(W, P) / W)`: claimant j keeps all of
+  it (at most a pang per sat); spender i keeps at most half its fee,
+  `min(share, floor(fᵢ / 2))`, to its `rebate_to` key, and the rest of its
+  share is destroyed. Validators share what is left,
+  G = P − claimants' shares − spenders' shares, by their own stake's decay,
+  `floor(G · vₖ / V)`, with no ceiling. If W = 0 the pot is destroyed; if
+  nothing is staked, G is. A proposer whose round passed without its block
+  forfeits its share, and that and rounding dust carry into the next pot.
+  Only M adds to supply; fees are destroyed. When Qualm is idle (P > W),
+  claims are paid in full and validators take everyone's decay less what
+  spenders asked; when it is busy (P < W), every queue gets P/W of what it
+  put in, so a Bitcoin claim pays less than a pang per sat and validators
+  get back less than their stake lost. More spending never pays validators
+  more, at any age of the chain (`chain/queues.go`, `chain.Divide`).
 * **Ledger check.** Every block asserts that the outputs' value plus the
   carry equals supply, and that supply equals minted + founder share − fees
   destroyed − slashed − pot destroyed. Headers print the pot, M, what each
@@ -249,7 +253,7 @@ go test ./...
 They cover the decay vectors, the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the founder
 share, rebates and destroyed fees, wash trading losing at least half its fee (by a plain key and by a staked
 producer), a Bitcoin claim paid under a pang per sat when Qualm is busy and
-in full when idle, validators taking the rest, a missed proposer forfeiting,
+in full when idle, validators taking the rest when idle and less than their stake lost when busy, the spenders' half-fee ceiling destroying what it cuts off, a missed proposer forfeiting,
 dust removal, stake taking over from the bootstrap key, forged signatures,
 double spends, tampered blocks (skipped claims, inflated settlement, missing
 or foreign votes), Merkle proofs and the 64-byte-transaction defence, BIP-322 against the BIP's own vectors, forward-only issuance (claims at or before the anchor refused by both paths, a wrong anchor refused), after-the-fact claims (pro-rata shares, wrong signer, changed key, missing or repeated parents, depth, OP_RETURN precedence, each input once), median
