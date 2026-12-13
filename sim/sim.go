@@ -37,8 +37,10 @@ type Params struct {
 	BTCFeesByDay  []int64 `json:"btc_fees_by_day,omitempty"`
 	// ClaimedPPM is the share of Bitcoin's fees that someone claims.
 	ClaimedPPM int64 `json:"claimed_ppm"`
-	// UsePPM is what Qualm users pay in fees in a year, in ppm of supply.
-	UsePPM int64 `json:"use_ppm"`
+	// UsePPM is what Qualm users pay in fees in a year, in ppm of supply,
+	// unless UseByDay gives each day's figure.
+	UsePPM   int64   `json:"use_ppm"`
+	UseByDay []int64 `json:"use_by_day,omitempty"`
 	// StakePPM is the share of all qualms held as stake.
 	StakePPM int64 `json:"stake_ppm"`
 	// Txs are one person's Bitcoin transactions, claimed after the fact.
@@ -106,7 +108,10 @@ func Run(p Params) (*Result, error) {
 	if len(p.BTCFeesByDay) > 0 && len(p.BTCFeesByDay) < p.Days {
 		return nil, errors.New("fewer days of Bitcoin fees than days")
 	}
-	for _, x := range []int64{p.ClaimedPPM, p.UsePPM, p.StakePPM} {
+	if len(p.UseByDay) > 0 && len(p.UseByDay) < p.Days {
+		return nil, errors.New("fewer days of Qualm use than days")
+	}
+	for _, x := range append([]int64{p.ClaimedPPM, p.UsePPM, p.StakePPM}, p.UseByDay...) {
 		if x < 0 || x > decay.PPM {
 			return nil, errors.New("shares are in ppm, from 0 to 1,000,000")
 		}
@@ -160,7 +165,11 @@ func Run(p Params) (*Result, error) {
 		outs = after
 
 		// 2. Qualm fees, destroyed.
-		F := mulDiv(supply, qlm.Amount(p.UsePPM*BlocksPerDay), decay.PPM*decay.BlocksPerYear)
+		use := p.UsePPM
+		if len(p.UseByDay) > 0 {
+			use = p.UseByDay[i]
+		}
+		F := mulDiv(supply, qlm.Amount(use*BlocksPerDay), decay.PPM*decay.BlocksPerYear)
 		F = min(F, outs)
 		outs -= F
 

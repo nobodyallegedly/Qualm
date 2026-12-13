@@ -50,8 +50,8 @@ func TestBusyClaimsPayLess(t *testing.T) {
 	if last.DecayPPM >= 2300 {
 		t.Fatalf("busy rate should fall, got %d", last.DecayPPM)
 	}
-	if 2*last.Rebates > last.Fees {
-		t.Fatal("a rebate above half the fee")
+	if 10*last.Rebates > 9*last.Fees {
+		t.Fatal("a rebate above nine tenths of the fee")
 	}
 }
 
@@ -105,5 +105,35 @@ func TestRejects(t *testing.T) {
 		if _, err := Run(p); err == nil {
 			t.Fatalf("accepted %+v", p)
 		}
+	}
+}
+
+// TestCatchingOnFlips: as Qualm's use grows from nothing, a claimed satoshi
+// starts above what a spent pang gets back and ends below it.
+func TestCatchingOnFlips(t *testing.T) {
+	days := 3 * 365
+	use := make([]int64, days)
+	for i := range use {
+		use[i] = int64(400_000 * i / (days - 1))
+	}
+	r, err := Run(Params{Days: days, BTCFeesPerDay: btcDay, ClaimedPPM: 100_000, UseByDay: use, StakePPM: 300_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	week := func(w int) (sat, pang float64) {
+		var M, F, paid, reb float64
+		for _, d := range r.Days[w*7 : w*7+7] {
+			M, F, paid, reb = M+float64(d.Minted), F+float64(d.Fees), paid+float64(d.ClaimsPaid), reb+float64(d.Rebates)
+		}
+		return paid / M, reb / F
+	}
+	if sat, pang := week(4); sat <= pang {
+		t.Fatalf("early on a sat claimed should pay more: %.2f against %.2f", sat, pang)
+	}
+	if sat, pang := week(days/7 - 1); sat >= pang || pang > 0.9 {
+		t.Fatalf("later a pang spent should get back more: %.2f against %.2f", sat, pang)
+	}
+	if _, err := Run(Params{Days: 10, BTCFeesPerDay: btcDay, UseByDay: use[:5]}); err == nil {
+		t.Fatal("too few days of use accepted")
 	}
 }

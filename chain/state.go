@@ -544,9 +544,10 @@ func (s *State) Build(p Proposal, claims Claims, strict bool) (*Block, *State, e
 
 	// 4. One tap, three queues. The pot P is the decay D plus the pangs M
 	//    claimed against Bitcoin fees. Claimants and spenders get shares in
-	//    proportion to what they put in (W = M + F + V); a spender keeps at
-	//    most half its fee and the excess is destroyed. Validators take the
-	//    rest, with no limit (see queues.go).
+	//    proportion to what they put in, a Qualm fee counting three times
+	//    (W = M + 3F + V); a spender keeps at most nine tenths of its fee and
+	//    the excess is destroyed. Validators take the rest, with no limit
+	//    (see queues.go).
 	P := pot + minted
 	var V qlm.Amount
 	for _, v := range stakeDecay {

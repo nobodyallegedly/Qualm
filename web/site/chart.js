@@ -30,7 +30,7 @@ function tickCount(range) {
   return { 1: 5, 1.5: 3, 2: 4, 2.5: 5, 3: 3, 4: 4, 5: 5, 6: 3, 8: 4, 10: 5 }[m] || 4;
 }
 
-function frame(host, { height = 220, yMin = 0, yMax, yFormat, days, start, ticks }) {
+function frame(host, { height = 220, yMin = 0, yMax, yFormat, days, start, ticks, xTicks }) {
   ticks = ticks || (yMin < 0 && yMax > 0 ? 4 : tickCount(yMax - yMin));
   host.textContent = "";
   const width = Math.max(320, host.clientWidth || 640);
@@ -47,6 +47,10 @@ function frame(host, { height = 220, yMin = 0, yMax, yFormat, days, start, ticks
     const v = yMin + ((yMax - yMin) * k) / ticks;
     el("line", { x1: M.left, x2: M.left + iw, y1: y(v), y2: y(v), class: v === 0 ? "zero" : "grid" }, g);
     text(g, M.left - 8, y(v) + 4, yFormat(v), { "text-anchor": "end" });
+  }
+  for (const t of xTicks || []) {
+    el("line", { x1: x(t.i), x2: x(t.i), y1: M.top + ih, y2: M.top + ih + 4, class: "tick" }, g);
+    text(g, x(t.i), height - 6, t.label, { "text-anchor": "middle" });
   }
   if (start) {
     const d0 = new Date(start * 1000);
@@ -97,10 +101,13 @@ function tooltip(host) {
 }
 
 // lineChart draws series of daily values up to `upto`. Each series is
-// {label, values, cls, dash}; `fill` shades the band between two series.
-export function lineChart(host, { series, days, start, upto = days - 1, yFormat, tipFormat, label, fill, yMax, yMin = 0, height, ticks }) {
-  const max = yMax ?? niceMax(Math.max(1e-12, ...series.flatMap((s) => s.values)));
-  const f = frame(host, { height, yMin, yMax: max, yFormat, days, start, ticks });
+// {label, values, cls, dash}; a null value leaves a gap. `fill` shades the
+// band between two series. Without `start`, `xTicks` ([{i, label}]) label
+// the x axis and `tipTitle(i)` titles the tooltip. `marks` ([{i, label}])
+// draw a labelled vertical rule.
+export function lineChart(host, { series, days, start, upto = days - 1, yFormat, tipFormat, label, fill, yMax, yMin = 0, height, ticks, xTicks, tipTitle, marks }) {
+  const max = yMax ?? niceMax(Math.max(1e-12, ...series.flatMap((s) => s.values.filter((v) => v != null))));
+  const f = frame(host, { height, yMin, yMax: max, yFormat, days, start, ticks, xTicks });
   f.svg.setAttribute("aria-label", label);
   if (fill) {
     const [a, b] = fill.between;
@@ -110,9 +117,19 @@ export function lineChart(host, { series, days, start, upto = days - 1, yFormat,
     el("path", { d: d + "Z", class: fill.cls }, f.svg);
   }
   for (const s of series) {
-    let d = "";
-    for (let i = 0; i <= upto; i++) d += (i ? "L" : "M") + f.x(i).toFixed(1) + "," + f.y(s.values[i]).toFixed(1);
+    let d = "", pen = false;
+    for (let i = 0; i <= upto; i++) {
+      if (s.values[i] == null) { pen = false; continue; }
+      d += (pen ? "L" : "M") + f.x(i).toFixed(1) + "," + f.y(s.values[i]).toFixed(1);
+      pen = true;
+    }
     el("path", { d, class: "line " + (s.cls || "") }, f.svg);
+  }
+  for (const m of marks || []) {
+    if (m.i > upto) continue;
+    el("line", { x1: f.x(m.i), x2: f.x(m.i), y1: M.top, y2: M.top + f.ih, class: "mark" }, f.svg);
+    const left = f.x(m.i) > M.left + f.iw * 0.6;
+    text(f.svg, f.x(m.i) + (left ? -6 : 6), M.top + 12, m.label, { "text-anchor": left ? "end" : "start", class: "mark-label" });
   }
   const hair = el("line", { y1: M.top, y2: M.top + f.ih, class: "hair", visibility: "hidden" }, f.svg);
   const tip = tooltip(host);
@@ -124,7 +141,8 @@ export function lineChart(host, { series, days, start, upto = days - 1, yFormat,
     hair.setAttribute("x1", f.x(i));
     hair.setAttribute("x2", f.x(i));
     hair.setAttribute("visibility", "visible");
-    tip.show((f.x(i) / f.width) * r.width, series.map((s) => [s.label, tipFormat(s.values[i]), s.cls]), dayLabel(start, i));
+    const rows = series.filter((s) => s.values[i] != null).map((s) => [s.label, tipFormat(s.values[i]), s.cls]);
+    tip.show((f.x(i) / f.width) * r.width, rows, tipTitle ? tipTitle(i) : dayLabel(start, i));
   };
   hit.addEventListener("pointermove", move);
   hit.addEventListener("pointerleave", () => { hair.setAttribute("visibility", "hidden"); tip.hide(); });

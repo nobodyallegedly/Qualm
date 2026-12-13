@@ -63,7 +63,11 @@ function loadEngine() {
 
 // ---------- state ----------
 
-const state = { engine: null, realFees: null, mine: null, result: null, upto: DAYS - 1, playing: false };
+const state = { engine: null, realFees: null, mine: null, result: null, upto: DAYS - 1, playing: false, decade: null, decadeKey: "" };
+
+// The ten-year view: Qualm catches on, its users' fees rising steadily from
+// nothing to TOP_USE of all qualms a year, whatever the slider says.
+const YEARS = 10, DECADE = YEARS * 365, TOP_USE = 40;
 
 const btcPerDay = () => 0.5 * Math.pow(100, $("btc").value / 100); // 0.5 to 50 BTC, log scale
 
@@ -102,7 +106,59 @@ function run() {
     return;
   }
   state.result = out;
+  runDecade();
   draw();
+}
+
+// runDecade simulates ten years with the same Bitcoin fees, claims and
+// stake, and Qualm use growing from nothing to TOP_USE, and keeps, week by
+// week, what a claimed satoshi was paid and what a spent pang got back.
+function runDecade() {
+  const p = params();
+  const fees = p.btc_fees_by_day ? Math.round(p.btc_fees_by_day.slice(0, DAYS).reduce((a, b) => a + b, 0) / DAYS) : p.btc_fees_per_day;
+  const key = [fees, p.claimed_ppm, p.stake_ppm].join();
+  if (key === state.decadeKey) return;
+  const use = Array.from({ length: DECADE }, (_, i) => Math.round((TOP_USE * 10_000 * i) / (DECADE - 1)));
+  const out = JSON.parse(state.engine.simulate(JSON.stringify({ days: DECADE, btc_fees_per_day: fees, claimed_ppm: p.claimed_ppm, stake_ppm: p.stake_ppm, use_by_day: use })));
+  if (out.error) return;
+  const sat = [], pang = [], useW = [];
+  for (const w of weeks(out.days)) {
+    const minted = w.sum("minted"), spent = w.sum("fees");
+    sat.push(minted > 0 ? w.sum("claims_paid") / minted : null);
+    pang.push(spent > 0 ? w.sum("rebates") / spent : null);
+    useW.push(use[w.first] / 10_000);
+  }
+  const cross = sat.findIndex((v, i) => v != null && pang[i] != null && v < pang[i]);
+  state.decade = { sat, pang, use: useW, cross };
+  state.decadeKey = key;
+}
+
+function drawDecade() {
+  const d = state.decade;
+  if (!d) return;
+  const n = d.sat.length;
+  const xTicks = [];
+  // A tick where each year begins, after the first.
+  for (let y = 2; y <= YEARS; y++) {
+    const i = Math.round(((y - 1) * 365) / 7);
+    if (y % 2 === 0 || $("ch-decade").clientWidth > 560) xTicks.push({ i, label: `Year ${y}` });
+  }
+  const yearOf = (i) => `Year ${Math.floor((i * 7) / 365) + 1}, week ${Math.floor(((i * 7) % 365) / 7) + 1}`;
+  lineChart($("ch-decade"), {
+    series: [
+      { label: "A satoshi of Bitcoin fee, claimed", values: d.sat, cls: "line-ink" },
+      { label: "A pang of Qualm fee, spent", values: d.pang, cls: "line-spend" },
+    ],
+    days: n, upto: n - 1, yMin: 0, yMax: 1, ticks: 4, height: 240, xTicks,
+    tipTitle: (i) => `${yearOf(i)}: Qualm use ${pct(d.use[i] / 100, 1)} a year`,
+    marks: d.cross > 0 ? [{ i: d.cross, label: "Spending qualms now pays better" }] : [],
+    label: "Over ten years of growing use: pangs paid for each satoshi of Bitcoin fee claimed, and pangs returned for each pang of Qualm fee paid",
+    yFormat: (v) => v.toFixed(2), tipFormat: (v) => `${v.toFixed(2)} pang back`,
+  });
+  const c = d.cross;
+  $("decade-note").innerHTML = c > 0
+    ? `In <strong>${esc(yearOf(c).toLowerCase())}</strong>, when Qualm's users pay <span class="num">${pct(d.use[c] / 100, 1)}</span> of all qualms a year in fees, a pang spent on Qualm starts to return more than a satoshi spent on Bitcoin. By year ten a claimed satoshi pays <span class="num">${d.sat[n - 1].toFixed(2)}</span> of a pang. The rational holder leaves bitcoin for qualms, and spends them.`
+    : "With these settings a claimed satoshi still pays more than a spent pang after ten years.";
 }
 
 // ---------- drawing ----------
@@ -192,6 +248,7 @@ function draw() {
     yFormat: (v) => v.toFixed(2) + "%", tipFormat: (v) => v.toFixed(2) + "% a week",
   });
 
+  drawDecade();
   drawMine();
 }
 
