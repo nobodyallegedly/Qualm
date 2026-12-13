@@ -58,7 +58,7 @@ func (h *harness) inputClaim(txid [32]byte, input uint32, k btcKey, to qlm.PubKe
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	c.Signature, err = btc.SignBIP322(k.priv, challenge, btc.ClaimMessage(txid, input, to))
+	c.Signature, err = btc.SignBIP322(k.priv, challenge, btc.ClaimMessage(h.s.Genesis, txid, input, to))
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -116,6 +116,12 @@ func TestClaimsMustBeSignedByTheInputsOwner(t *testing.T) {
 	c = h.inputClaim(tx.TxHash(), 0, a, qlm.NewPrivKey().PubKey())
 	c.Key = thief
 	try(c, "a claim whose key was changed after signing")
+	// A valid signature for the same claim on another Qualm network.
+	c = h.inputClaim(tx.TxHash(), 0, a, thief)
+	other := h.s.Genesis
+	other[0] ^= 1
+	c.Signature, _ = btc.SignBIP322(a.priv, a.script, btc.ClaimMessage(other, tx.TxHash(), 0, thief))
+	try(c, "a claim signed for another Qualm network")
 	// A parent with a forged value.
 	c = h.inputClaim(tx.TxHash(), 0, a, thief)
 	c.Parents = c.Parents[1:]
