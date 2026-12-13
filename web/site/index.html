@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Qualm</title>
-<meta name="description" content="Qualm (QLM): a currency in which holding money costs something. A year of it, run in your browser under its own rules.">
+<meta name="description" content="Qualm (QLM): a currency in which holding money costs something, and using it earns part of the cost back.">
 <meta name="theme-color" content="#e8ede9">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23e8ede9'/%3E%3Ctext x='16' y='24' font-family='Georgia,serif' font-size='24' font-weight='700' text-anchor='middle' fill='%231b2432'%3EQ%3C/text%3E%3C/svg%3E">
 <link rel="preload" href="fonts/source-serif-4.woff2" as="font" type="font/woff2" crossorigin>
@@ -12,120 +12,50 @@
 </head>
 <body>
 <header class="masthead">
-  <a class="wordmark" href="#top">Qualm<span class="tagline">Make greed legible.</span></a>
+  <a class="wordmark" href="./">Qualm<span class="tagline">Make greed legible.</span></a>
   <nav class="primary" aria-label="Main">
-    <a href="#network">The network</a>
-    <a href="#yours">Your bitcoin</a>
-    <a href="#rules">The rules</a>
+    <a href="./" aria-current="page">Qualm</a>
+    <a href="whitepaper.html">Whitepaper</a>
+    <a href="simulator.html">Simulator</a>
   </nav>
 </header>
-<main id="main" tabindex="-1">
-  <p class="meter" id="top">Qualm has not begun. This page runs a year of it anyway, in your browser, under the rules its validators would enforce.</p>
-  <p class="meter-note">Every figure below is computed by the validator's own code, compiled to WebAssembly: the decay, the weekly rate, and the division of every pot. Nothing here has happened. All of it would.</p>
-  <noscript><p class="notice warn">The simulation runs in your browser and needs JavaScript.</p></noscript>
+<main id="main">
+  <p class="meter">Qualm is a currency in which holding money costs something, and using it earns part of the cost back.</p>
+  <p class="meter-note">It is specified in full, and it has not begun.</p>
 
-  <section id="network" aria-labelledby="network-h">
-    <h2 id="network-h">The network</h2>
-    <p class="prose">Set how much Bitcoin pays in fees, how much of that someone claims, how busy Qualm is, and how much of it is staked. The year begins with no qualms at all; issuance is forward only.</p>
-
-    <form class="controls" id="controls" onsubmit="return false">
-      <div class="control">
-        <label for="btc">Bitcoin's fees, per day</label>
-        <input type="range" id="btc" min="0" max="100" step="1" value="30">
-        <output for="btc" id="btc-out" class="num"></output>
-        <label class="check"><input type="checkbox" id="btc-real"> As they actually were, day by day, over the past year</label>
-      </div>
-      <div class="control">
-        <label for="claimed">Share of those fees that someone claims</label>
-        <input type="range" id="claimed" min="0" max="100" step="1" value="10">
-        <output for="claimed" id="claimed-out" class="num"></output>
-      </div>
-      <div class="control">
-        <label for="use">How busy Qualm is: fees paid in a year, as a share of all qualms</label>
-        <input type="range" id="use" min="0" max="40" step="0.5" value="0">
-        <output for="use" id="use-out" class="num"></output>
-        <div class="presets" role="group" aria-label="Presets">
-          <button type="button" class="quiet" data-use="0">Idle</button>
-          <button type="button" class="quiet" data-use="3">Quiet</button>
-          <button type="button" class="quiet" data-use="20">Busy</button>
-        </div>
-      </div>
-      <div class="control">
-        <label for="stake">Share of all qualms staked by validators</label>
-        <input type="range" id="stake" min="5" max="90" step="1" value="30">
-        <output for="stake" id="stake-out" class="num"></output>
-      </div>
-    </form>
-
-    <div class="row play">
-      <button type="button" id="play">Play the year</button>
-      <span class="muted" id="engine-status" role="status">Loading the validator's code…</span>
+  <div class="facts landing-facts">
+    <div class="fact">
+      <h2>Every balance decays</h2>
+      <p>Between 0.05% and 0.23% a week, on every output, staked or not, moved or not. The rate rises when the money sits idle and falls when people pay to use it. No one sets it. Fees do.</p>
     </div>
-
-    <p class="meter small-meter" id="net-meter" aria-live="polite"></p>
-
-    <div class="charts">
-      <figure class="chart-box">
-        <figcaption><h3>Qualms in existence</h3><span class="muted">And what holders have lost to decay, all told. Decay is paid out again to the queues; only fees, and what no queue may take, are destroyed.</span></figcaption>
-        <div class="chart-host" id="ch-supply"></div>
-        <div class="legend"><span><i class="key line-ink"></i>In existence</span><span><i class="key line-red"></i>Lost by holders to decay</span></div>
-      </figure>
-      <figure class="chart-box">
-        <figcaption><h3>Each week's pot, divided</h3><span class="muted">Decay plus new pangs, paid to the three queues.</span></figcaption>
-        <div class="chart-host" id="ch-pot"></div>
-        <div class="legend"><span><i class="key q-claimants"></i>Bitcoin claimants</span><span><i class="key q-spenders"></i>Qualm spenders</span><span><i class="key q-validators"></i>Validators</span><span><i class="key q-destroyed"></i>Destroyed</span></div>
-      </figure>
-      <figure class="chart-box">
-        <figcaption><h3>What validators made each week</h3><span class="muted">Paid from the pot, less what their own stake lost to decay.</span></figcaption>
-        <div class="chart-host" id="ch-val"></div>
-        <p class="chart-note" id="val-note"></p>
-      </figure>
-      <figure class="chart-box">
-        <figcaption><h3>The decay rate</h3><span class="muted">Per week. It rises when nobody pays fees and falls when people do, a step at a time, once a week.</span></figcaption>
-        <div class="chart-host" id="ch-rate"></div>
-      </figure>
+    <div class="fact">
+      <h2>Every qualm was paid for</h2>
+      <p>One pang, a hundred-millionth of a qualm, is minted for each satoshi paid in Bitcoin fees after Qualm begins. There is no premine, no sale and no emission. At launch, nothing exists.</p>
     </div>
-  </section>
-
-  <section id="yours" aria-labelledby="yours-h">
-    <h2 id="yours-h">Your bitcoin</h2>
-    <div class="prose">
-      <p>Enter a Bitcoin address. This page reads its transactions from the past year, takes the fees it paid, and claims them in the network above, as if Qualm had begun a year ago. Where a transaction spent other people's inputs too, the fee is divided by input value, as the paper divides it.</p>
-      <p class="muted small">The address is sent to mempool.space, to read its transactions, and to nobody else. Nothing is stored.</p>
+    <div class="fact">
+      <h2>Its validators are paid by idleness</h2>
+      <p>When nobody spends, they collect everyone's decay. When people do, they lose money. Qualm does not resolve this conflict of interest. It publishes it, in every block.</p>
     </div>
-    <form class="find" id="addr-form">
-      <input name="address" id="address" placeholder="bc1…" aria-label="Bitcoin address" autocomplete="off" spellcheck="false" required>
-      <button>Read its year</button>
-    </form>
-    <p class="status" id="addr-status" role="status"></p>
-    <div id="mine" hidden>
-      <p class="meter small-meter" id="mine-meter"></p>
-      <figure class="chart-box wide">
-        <figcaption><h3>Its qualms, held or spent</h3><span class="muted">Spent: what each claim was worth on the day it arrived, added up. Held: what the same qualms are worth if never moved.</span></figcaption>
-        <div class="chart-host" id="ch-mine"></div>
-        <div class="legend"><span><i class="key line-dash"></i>Spent on arrival</span><span><i class="key line-ink"></i>Held</span><span><i class="key q-rot"></i>Rotted</span></div>
-      </figure>
-      <blockquote class="pull">Qualm has no lost coins, only slow ones.<footer>From the whitepaper</footer></blockquote>
-      <div class="scroll"><table id="mine-table">
-        <caption>Each transaction, and what its fee became</caption>
-        <thead><tr><th>Mined</th><th>Transaction</th><th class="r">Fee (sats)</th><th class="r hide-narrow">Its share</th><th class="r">Claimed (<span id="mine-unit">QLM</span>)</th><th class="r">Held today</th></tr></thead>
-        <tbody></tbody>
-      </table></div>
-    </div>
-  </section>
+  </div>
 
-  <section id="rules" aria-labelledby="rules-h" class="prose">
-    <h2 id="rules-h">The rules</h2>
-    <p><strong>Decay.</strong> Every qualm loses value with age, at a weekly rate between 0.05% and 0.23%. Moving it resets nothing. Each week the network measures the fees its users destroyed over the last four weeks; the less they paid, the higher the rate goes, by at most 0.01 points a week. It starts at the ceiling, because at the start nobody has paid anything.</p>
-    <p><strong>Issuance.</strong> Qualms are minted only against Bitcoin fees paid after Qualm begins: one pang, a hundred-millionth of a qualm, per satoshi, capped at the transaction's size times the going rate. Nothing exists at launch. Nobody, the founder included, holds a pang that was not paid for afterwards.</p>
-    <p><strong>One tap, three queues.</strong> Each block has one pot: what every holder lost to decay that block, plus the pangs claimed against Bitcoin fees. It is divided in proportion to what each queue put in. Bitcoin claimants get at most a pang per satoshi. Qualm spenders, whose fees are destroyed, get back at most half. Validators take what is left, with no ceiling. When Qualm is idle, validators collect everyone's decay. When it is busy, they get back less than their own stake lost.</p>
-    <p class="muted small">This page computes a day at a time: one block carrying the day's traffic and the day's decay, divided by the same functions a validator calls for each of its 1,440 blocks. Only the rounding differs. For an address, Bitcoin's going rate, which caps each claim, is estimated from mempool.space's medians of recent blocks, not computed from the blocks themselves.</p>
-  </section>
+  <blockquote class="pull">Qualm has no lost coins, only slow ones.<footer>From the whitepaper</footer></blockquote>
+
+  <div class="choice">
+    <section>
+      <h2><a href="whitepaper.html">The whitepaper</a></h2>
+      <p>The specification: decay, the pot and its three queues, issuance on Bitcoin, the validators' interest, the attacks, and the flaw Qualm inherited from Bitcoin.</p>
+      <p><a class="button" href="whitepaper.html">Read it</a></p>
+    </section>
+    <section>
+      <h2><a href="simulator.html">The simulator</a></h2>
+      <p>A year of Qualm, run in your browser under the rules its validators would enforce. Enter a Bitcoin address to see what your fees would have become, and what they would have lost.</p>
+      <p><a class="button" href="simulator.html">Run it</a></p>
+    </section>
+  </div>
 </main>
 <footer class="colophon">
   <span><em>Make greed legible.</em></span>
-  <span>Nothing on this page has happened. Every amount is computed in your browser by the rules Qualm's validators would run.</span>
+  <span>Qualm has not begun. Nothing here is for sale.</span>
 </footer>
-<script src="sim.js" type="module"></script>
 </body>
 </html>
