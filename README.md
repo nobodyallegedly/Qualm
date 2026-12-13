@@ -2,10 +2,27 @@
 
 *Make greed legible.*
 
-Reference validator node for Qualm (QLM), as specified in the whitepaper. It is a
-working node: it follows Bitcoin, mints QLM against Bitcoin fees, decays every
-output by age, pays each block's pot (decay plus new pangs) out through three
-queues, to Bitcoin claimants, Qualm spenders and validators, destroys fees, and serves a JSON API for wallets and the explorer.
+Qualm (QLM) is a currency in which holding money costs something and using it
+earns part of the cost back. Every balance decays by age. Each block's decay,
+together with new coins minted only against fees paid on Bitcoin, is paid out
+to the people who paid for something: Bitcoin claimants, Qualm spenders and,
+with whatever they leave, the validators. There is no premine, no emission and
+no founder.
+
+* Site and simulator: [qualm.money](https://qualm.money)
+* Whitepaper: [qualm.money/whitepaper.html](https://qualm.money/whitepaper.html)
+
+**No Qualm network is running.** This repository is the reference node and
+the site. It is specified in full. Nothing here is for sale.
+
+This is a working node: it follows Bitcoin, mints QLM against Bitcoin fees,
+decays every output by age, pays each block's pot out through three queues,
+destroys fees, and serves a JSON API. It runs on a devnet against a mock
+Bitcoin chain, and its tests run in a few minutes:
+
+```sh
+go test ./...
+```
 
 ## Quick start: a devnet
 
@@ -47,6 +64,8 @@ staker produces; the first node follows. Add more the same way.
 
 ## Against Bitcoin
 
+No network is running; this is how a validator would run one.
+
 ```sh
 ./qualmd -datadir qualm -genesis genesis.json -key validator.key \
   -bitcoind http://127.0.0.1:8332 -bitcoind-user qualm \  # password in QUALM_BITCOIND_PASS
@@ -76,13 +95,6 @@ The site in `web/` is static: it runs a year of Qualm in the browser, with
 this repository's own rules compiled to WebAssembly, for the network as a
 whole and for any Bitcoin address's past year of fees. `web/build.sh`
 builds it; see `web/README.md`. It needs no node.
-
-`deploy/` sets up one Ubuntu server with a pruned bitcoind, `qualmd` as a
-service and the site behind Caddy with HTTPS; see `deploy/README.md`. It is
-not used: there is no live network. To write the mainnet genesis, once its
-anchor has six confirmations:
-`qualmd -init-genesis genesis.json -bitcoind-user …`. It takes no key and
-no choice: the anchor follows from the rule below.
 
 ## Layout
 
@@ -246,8 +258,8 @@ inputs per block of delay, so wallets leave a margin and may set `expiry`.
 ## Not built yet
 
 * **A claim tool that gathers proofs** from a public Bitcoin data service,
-  such as a transaction's hex and Merkle proof, for any transaction. That is
-  next week's web wallet. On a devnet, `POST /dev/bitcoin/prove` does it.
+  such as a transaction's hex and Merkle proof, for any transaction. On a
+  devnet, `POST /dev/bitcoin/prove` does it.
 * **Light-client proofs of compelled claims.** In-transaction claims in a
   block carry the Bitcoin transaction and its Merkle and coinbase proofs, so
   a light client can check that the transaction exists and names the key. It
@@ -260,11 +272,7 @@ inputs per block of delay, so wallets leave a margin and may set `expiry`.
 
 ## Tests
 
-```sh
-go test ./...
-```
-
-They cover the decay vectors, the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the pioneer making the first block, rebates and destroyed fees, wash trading losing at least a tenth of its fee (by a plain key and by a staked
+`go test ./...` covers the decay vectors, the fixed-rate case against floating point over decades, weekly rate updates (idle, busy, step limit, bounds), the cap, the pioneer making the first block, rebates and destroyed fees, wash trading losing at least a tenth of its fee (by a plain key and by a staked
 producer), a Bitcoin claim paid under a pang per sat when Qualm is busy and
 in full when idle, validators taking the rest when idle and less than their stake lost when busy, the spenders' nine-tenths ceiling destroying what it cuts off, a spent pang beating a claimed sat when busy, a missed proposer forfeiting,
 dust removal, stake taking over from the pioneer, the anchor rule, forged signatures,
@@ -276,3 +284,7 @@ halts, an equivocator slashed, inclusion lists forcing a censored
 transaction in), unbonding, and five nodes over HTTP that claim, stake
 through gossip, take over from the first claimant, lose one validator and
 then catch it up after a restart.
+
+## Licence
+
+MIT, as Bitcoin. See `LICENSE`. The fonts in `web/site/fonts` are under the SIL Open Font License.
