@@ -70,11 +70,17 @@ is ample. Claimants, wallets and light clients never need a Bitcoin node.
 To claim a real transaction's fee, add the output printed by
 `qlm opreturn <address>` to it.
 
-## Running qualm.money
+## qualm.money
+
+The site in `web/` is static: it runs a year of Qualm in the browser, with
+this repository's own rules compiled to WebAssembly, for the network as a
+whole and for any Bitcoin address's past year of fees. `web/build.sh`
+builds it; see `web/README.md`. It needs no node.
 
 `deploy/` sets up one Ubuntu server with a pruned bitcoind, `qualmd` as a
-service and the site behind Caddy with HTTPS; see `deploy/README.md`. To
-write a mainnet genesis anchored to the Bitcoin block with six confirmations:
+service and the site behind Caddy with HTTPS; see `deploy/README.md`. It is
+not used: there is no live network. To write a mainnet genesis anchored to
+the Bitcoin block with six confirmations:
 `qualmd -init-genesis genesis.json -key validator.key -bitcoind-user …`.
 
 ## Layout
@@ -89,6 +95,7 @@ write a mainnet genesis anchored to the Bitcoin block with six confirmations:
 | `p2p` | Gossip between nodes over HTTP |
 | `node` | Ledger replay, mempool, Bitcoin and peer sync, the consensus backend |
 | `api` | HTTP JSON API |
+| `sim` | A year of Qualm without a chain, for the site: the node's own decay and queue functions, a day at a time |
 | `cmd/qualmd`, `cmd/qlm` | The node and a command-line wallet |
 
 ## Consensus rules as implemented

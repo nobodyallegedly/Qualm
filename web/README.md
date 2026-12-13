@@ -1,31 +1,40 @@
 # qualm.money
 
-The site is static: `site/` holds the page, its styles and scripts, and the
-fonts (Source Serif 4 and IBM Plex Mono, under the SIL Open Font License).
-It reads everything from the node's API at `/v1/`, which the web server
-proxies to `qualmd`.
+The site is static and needs no server and no node. It runs a year of Qualm
+in the browser, under the rules a validator enforces:
 
-* `site/app.js`: the register. Supply, the pot of each block divided among
-  its queues, the decay rate, the share minted from half-empty Bitcoin
-  blocks, blocks, transactions, addresses and Bitcoin claims. It redraws on
-  each block, from `/v1/events`.
-* `site/wallet.js`: the wallet and the claim tool. They load `qualm.wasm`,
-  which is `wasm/` compiled from the node's own packages (`wallet`, `chain`,
-  `btc`, `qlm`), so keys, transactions and claims are encoded exactly as
-  validators check them. The key stays in the browser's local storage.
-  After-the-fact claims fetch the Bitcoin transaction, its parents and their
-  Merkle proofs from mempool.space (set `localStorage["qualm.esplora"]` to use
-  another Esplora service).
+* **The network.** Sliders set Bitcoin's daily fees (or the past year's
+  actual fees, read from mempool.space), the share of them that is claimed,
+  how much Qualm users pay in fees, and how much is staked. The page shows
+  supply, decay, each week's pot divided among the three queues, the
+  validators' weekly net and the weekly decay rate, and can play the year.
+* **Your bitcoin.** For one Bitcoin address, the page reads the past year's
+  transactions from mempool.space, takes the fee share its inputs paid (pro
+  rata by input value, capped at an estimate of the going rate), claims them
+  in the simulated network, and shows them held against spent.
 
-To build it as the server does:
+The arithmetic is not reimplemented in JavaScript. `qualm.wasm` is `wasm/`
+compiled from the node's own packages: `sim` runs the year and calls
+`decay` (λ, the index, the weekly rate update) and `chain.Divide` (the same
+function every block's pot goes through). A day is computed as one block
+carrying the day's traffic and decay; see `sim/sim.go`.
+
+* `site/sim.js`: the page. `site/chart.js`: its SVG charts.
+* `site/bitcoin.js`: reads mempool.space in the browser (set
+  `localStorage["qualm.esplora"]` to use another Esplora service). Nothing
+  is stored and nothing is sent anywhere else.
+* `wasm/`: the engine. It also still exports the wallet functions (keys,
+  claim outputs, transactions, BIP-322 claims) that an earlier,
+  node-backed version of the site used.
+
+The fonts are Source Serif 4 and IBM Plex Mono, under the SIL Open Font
+License.
+
+## Build
 
 ```sh
-cp -r web/site out
-GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o out/qualm.wasm ./web/wasm
-cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" out/
+web/build.sh            # writes web/out: the page, qualm.wasm, wasm_exec.js
+python3 -m http.server -d web/out
 ```
 
-Serve `out/` with `/v1/` proxied to a node (see `deploy/Caddyfile`). For a
-local devnet, `qualmd -dev` and any static server with a proxy will do; or
-set `localStorage["qualm.node"]` to a node's URL, since its API allows any
-origin.
+Any static host will serve `web/out` as it is.

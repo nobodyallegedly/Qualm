@@ -3,3 +3,5 @@ devnet/
 /qualmd
 /qlm
 *.key
+web/out/
+/wasm

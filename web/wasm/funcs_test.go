@@ -143,3 +143,14 @@ func TestAssembleClaim(t *testing.T) {
 		}
 	}
 }
+
+func TestSimulate(t *testing.T) {
+	out, err := simulate([]string{`{"days":14,"btc_fees_per_day":500000000,"claimed_ppm":100000,"stake_ppm":300000}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(out)
+	if !strings.Contains(string(b), `"days":[{`) {
+		t.Fatalf("%s", b)
+	}
+}
